@@ -1,0 +1,51 @@
+<Project>
+  <PropertyGroup>
+    <!-- Compiler Settings -->
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <!-- Ensure Configuration is set for dotnet watch/project builds -->
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+
+    <!-- Build Configuration -->
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <DefaultItemExcludes>$(DefaultItemExcludes);external/**/*</DefaultItemExcludes>
+
+    <!-- Output Paths (handles both solution-level and project-level builds) -->
+    <WorkspaceRoot Condition="'$(SolutionDir)' != '' AND '$(SolutionDir)' != '*Undefined*'">$([System.IO.Path]::GetFullPath('$(SolutionDir)'))</WorkspaceRoot>
+    <WorkspaceRoot Condition="'$(WorkspaceRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\'))</WorkspaceRoot>
+    <BaseIntermediateOutputPath>$(WorkspaceRoot)obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(WorkspaceRoot)bin\</BaseOutputPath>
+
+    <!-- Platform-specific output folder ('win' or 'mac') -->
+    <PlatformFolder Condition="$(OS) == 'Windows_NT'">win</PlatformFolder>
+    <PlatformFolder Condition="$(OS) != 'Windows_NT'">mac</PlatformFolder>
+
+    <!-- Final output path structure: bin/{Configuration}/{Platform}/ -->
+    <OutputPath>$(BaseOutputPath)$(Configuration)\$(PlatformFolder)\</OutputPath>
+
+    <!-- Configuration root path: bin/{Configuration}/ (where metadata/ and platform folders are siblings) -->
+    <ConfigurationOutputPath>$(BaseOutputPath)$(Configuration)\</ConfigurationOutputPath>
+
+    <!-- Plugin API Directory (Platform-Specific) -->
+    <PluginApiDir Condition="$(OS) == 'Windows_NT'">C:\Program Files\Logi\LogiPluginService\</PluginApiDir>
+    <PluginApiDir Condition="$(OS) != 'Windows_NT'">/Applications/Utilities/LogiPluginService.app/Contents/MonoBundle/</PluginApiDir>
+
+    <!-- Plugin Directory (Platform-Specific) -->
+    <PluginDir Condition="$(OS) == 'Windows_NT'">$(LocalAppData)\Logi\LogiPluginService\Plugins\</PluginDir>
+    <PluginDir Condition="$(OS) != 'Windows_NT'">$(HOME)/Library/Application Support/Logi/LogiPluginService/Plugins/</PluginDir>
+
+    <!-- Must match `name:` in src/package/metadata/LoupedeckPackage.yaml -->
+    <PluginShortName>Magnet</PluginShortName>
+  </PropertyGroup>
+
+  <!-- Release binaries ship without symbols or the build machine's paths. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PathMap>$(WorkspaceRoot)=/_/</PathMap>
+  </PropertyGroup>
+</Project>

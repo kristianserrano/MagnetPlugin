@@ -1,0 +1,16 @@
+# Build artifacts
+bin/
+obj/
+*.lplug4
+
+# IDE / OS
+.DS_Store
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+
+# Local test/coverage output
+TestResults/
+coverage/

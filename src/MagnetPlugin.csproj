@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Loupedeck.MagnetPlugin</RootNamespace>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MagnetPlugin.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="PluginApi">
+      <HintPath>$(PluginApiDir)PluginApi.dll</HintPath>
+      <Private>false</Private>
+      <CopyLocal>false</CopyLocal>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\*.png" />
+  </ItemGroup>
+
+  <Target Name="CopyPackage" AfterTargets="PostBuildEvent">
+    <Message Text="📦 Copying package files..." Importance="High" />
+    <ItemGroup>
+      <PackageFiles Include="package/**/*" Exclude="package/**/*.DS_Store;package/**/*.lplug4" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PackageFiles)" DestinationFolder="$(ConfigurationOutputPath)%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="../THIRD_PARTY_NOTICES.md" DestinationFiles="$(ConfigurationOutputPath)licenses/THIRD_PARTY_NOTICES.md" SkipUnchangedFiles="true" />
+    <Message Text="✅ Package files copied to $(ConfigurationOutputPath)" Importance="High" />
+  </Target>
+
+  <!-- -p:SkipPluginDeploy=true builds without touching the installed plugin (used for checks and tests). -->
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent" Condition="'$(SkipPluginDeploy)' != 'true'">
+    <Exec Condition="$(OS) == 'Windows_NT'" Command="echo $(ConfigurationOutputPath) &gt; &quot;$(PluginDir)$(ProjectName).link&quot;" />
+    <Exec Condition="$(OS) != 'Windows_NT'" Command="printf '%s\n' &quot;$(ConfigurationOutputPath)&quot; &gt; &quot;$(PluginDir)$(ProjectName).link&quot;" />
+    <Message Text="🔨 Created plugin link at: $(PluginDir)$(ProjectName).link pointing to $(ConfigurationOutputPath)" Importance="High" />
+
+    <Message Condition="'$(NoPluginReload)' != 'true'" Text="🔄 Sending plugin reload command for $(PluginShortName) to Logi Plugin Service" Importance="High" />
+    <Exec Condition="'$(NoPluginReload)' != 'true' AND $(OS) == 'Windows_NT'" Command="start loupedeck:plugin/$(PluginShortName)/reload" ContinueOnError="true" />
+    <Exec Condition="'$(NoPluginReload)' != 'true' AND $(OS) != 'Windows_NT'" Command="open loupedeck:plugin/$(PluginShortName)/reload" ContinueOnError="true" />
+    <Message Condition="'$(NoPluginReload)' != 'true' AND '$(MSBuildLastTaskResult)' == 'false'" Text="❌ Couldn't reload the plugin, please restart the Logi Plugin Service manually" Importance="High" />
+  </Target>
+
+  <Target Name="PluginClean" AfterTargets="CoreClean" Condition="'$(SkipPluginDeploy)' != 'true'">
+    <Message Text="🧹 Cleaning up plugin link file and output directories..." Importance="High" />
+    <Delete Condition="$(OS) == 'Windows_NT'" Files="$(PluginDir)$(ProjectName).link" />
+    <Exec Condition="$(OS) != 'Windows_NT'" Command="rm -f &quot;$(PluginDir)$(ProjectName).link&quot;" />
+    <RemoveDir Directories="$(ConfigurationOutputPath)" />
+    <Message Text="🧼 Plugin link file and output directories have been cleaned!" Importance="High" />
+  </Target>
+
+</Project>

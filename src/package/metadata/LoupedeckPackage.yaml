@@ -1,0 +1,52 @@
+# ==================================================================================================
+# GENERAL SETTINGS
+# ==================================================================================================
+
+# Package type. Must be plugin4 for plugins.
+type: plugin4
+
+# Name that identifies the plugin.
+name: Magnet
+
+# Plugin name that is shown to the user.
+displayName: Magnet
+
+# Short description of the plugin.
+description: Dynamically reads Magnet window tiling shortcuts on macOS and exposes them as actions and a categorized dynamic folder.
+
+# Name of the plugin library file.
+pluginFileName: MagnetPlugin.dll
+
+# Plugin version.
+version: 0.1.0
+
+# Author of the plugin.
+author: Kristian Serrano
+
+# Copyright information.
+copyright: © 2026 Kristian Serrano. All rights reserved.
+
+
+# ==================================================================================================
+# PLUGIN PROPERTIES
+# ==================================================================================================
+
+# Magnet is a macOS-only application.
+pluginFolderMac: mac
+
+# List of devices the plugin is optimized for (left unrestricted so MX Creative Console, Loupedeck, and Actions Ring are all supported).
+supportedDevices:
+
+# List of plugin capabilities.
+pluginCapabilities:
+
+# Minimum Logi Plugin Service version supported by the plugin.
+minimumLoupedeckVersion: 6.4
+
+
+# ==================================================================================================
+# LOUPEDECK MARKETPLACE SETTINGS
+# ==================================================================================================
+
+license: MIT
+licenseUrl: https://opensource.org/licenses/MIT

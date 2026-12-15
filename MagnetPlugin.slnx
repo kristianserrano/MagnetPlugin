@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/MagnetPlugin.csproj" />
+  <Project Path="tests/MagnetPlugin.Tests/MagnetPlugin.Tests.csproj" />
+</Solution>
