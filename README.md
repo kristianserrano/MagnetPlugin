@@ -10,6 +10,16 @@ Logi Options+ plugin (macOS) that dynamically reads keyboard shortcuts and windo
 - Procedurally renders LCD key icons directly from each Magnet command's `targetArea` grid coordinates (`24x12` horizontal / `12x24` vertical) alongside custom glyphs for special commands (`Next Display`, `Previous Display`, `Center`, `Restore`, `Stay On Top`), with full-bleed Magnet blue (`#0A84FF`) backgrounds and high-contrast white glyphs inside the dynamic folder.
 - Dispatches each command's mapped macOS Carbon shortcut through the Logi Actions SDK (`ClientApplication.SendKeyboardShortcut`).
 
+## Installation
+
+Double-click a packaged `Magnet-<version>.lplug4` release file to install it in Logi Options+, or install it from the command line with `logiplugintool`:
+
+```bash
+logiplugintool install ./Magnet-0.1.0.lplug4
+```
+
+Requires macOS, Magnet 3.x, and Logi Options+ with Logi Plugin Service 6.4 or later.
+
 ## Development
 
 ```bash
@@ -18,6 +28,15 @@ Logi Options+ plugin (macOS) that dynamically reads keyboard shortcuts and windo
 
 # Debug build + deploy .link + reload in LogiPluginService
 dotnet build src/MagnetPlugin.csproj -c Debug
+
+# Build, pack, and verify a distributable .lplug4 archive (without touching your live .link)
+./package.sh
+
+# Dry-run the full release flow (quality gate + package + CHANGELOG extraction, no push)
+./release-local-gh.sh --dry-run
+
+# Publish a tagged GitHub release once an origin remote is configured
+./release-local-gh.sh
 
 # Enable local pre-push hook
 git config core.hooksPath .githooks

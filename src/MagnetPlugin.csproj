@@ -26,6 +26,7 @@
       <PackageFiles Include="package/**/*" Exclude="package/**/*.DS_Store;package/**/*.lplug4" />
     </ItemGroup>
     <Copy SourceFiles="@(PackageFiles)" DestinationFolder="$(ConfigurationOutputPath)%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="../LICENSE" DestinationFiles="$(ConfigurationOutputPath)licenses/LICENSE" SkipUnchangedFiles="true" />
     <Copy SourceFiles="../THIRD_PARTY_NOTICES.md" DestinationFiles="$(ConfigurationOutputPath)licenses/THIRD_PARTY_NOTICES.md" SkipUnchangedFiles="true" />
     <Message Text="✅ Package files copied to $(ConfigurationOutputPath)" Importance="High" />
   </Target>
