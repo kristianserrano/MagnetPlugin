@@ -2,16 +2,21 @@ namespace Loupedeck.MagnetPlugin.Services
 {
     using System;
     using System.Collections.Generic;
+    using System.Threading;
 
     /// <summary>
     /// Process-wide service registry for shared MagnetPlugin services with explicit test reset support.
     /// </summary>
     internal static class ServiceLocator
     {
-        private static readonly Object SyncRoot = new();
-        private static readonly Dictionary<Type, Object> Services = new();
+        private static readonly Lock SyncRoot = new();
+        private static readonly Dictionary<Type, Object> Services = [];
 
-        public static void RegisterMagnetService(IMagnetService service) => Register(service);
+        /// <summary>
+        /// Registers <paramref name="service"/> as the active <see cref="IMagnetService"/> and
+        /// returns any previously registered instance so callers can dispose it on hot reload.
+        /// </summary>
+        public static IMagnetService? RegisterMagnetService(IMagnetService service) => Register(service);
 
         public static IMagnetService? TryGetMagnetService() => TryGet<IMagnetService>();
 
@@ -19,9 +24,22 @@ namespace Loupedeck.MagnetPlugin.Services
             TryGet<IMagnetService>()
             ?? throw new InvalidOperationException("IMagnetService has not been registered in ServiceLocator.");
 
-        public static void RegisterPluginEventService(IPluginEventService service) => Register(service);
-
-        public static IPluginEventService? TryGetPluginEventService() => TryGet<IPluginEventService>();
+        /// <summary>
+        /// Unregisters <paramref name="service"/> only if it is still the active registered instance,
+        /// preventing an older unloading plugin instance from clearing a newer replacement's service.
+        /// </summary>
+        public static void UnregisterMagnetService(IMagnetService service)
+        {
+            ArgumentNullException.ThrowIfNull(service);
+            lock (SyncRoot)
+            {
+                if (Services.TryGetValue(typeof(IMagnetService), out var existing)
+                    && Object.ReferenceEquals(existing, service))
+                {
+                    Services.Remove(typeof(IMagnetService));
+                }
+            }
+        }
 
         public static void Reset()
         {
@@ -31,12 +49,14 @@ namespace Loupedeck.MagnetPlugin.Services
             }
         }
 
-        private static void Register<T>(T service) where T : class
+        private static T? Register<T>(T service) where T : class
         {
             ArgumentNullException.ThrowIfNull(service);
             lock (SyncRoot)
             {
+                var previous = Services.TryGetValue(typeof(T), out var existing) ? (T)existing : null;
                 Services[typeof(T)] = service;
+                return previous;
             }
         }
 

@@ -47,7 +47,7 @@ step "Vulnerable packages"
 FEED="https://api.nuget.org/v3/index.json"
 if ! index=$(curl -fsS --max-time 15 "$FEED" 2>&1) || ! grep -q '"VulnerabilityInfo' <<<"$index"; then
   echo "WARNING: couldn't reach NuGet's vulnerability data ($FEED), so this step did not run."
-elif ! out=$(dotnet list tests/MagnetPlugin.Tests/MagnetPlugin.Tests.csproj package --vulnerable --include-transitive --source "$FEED" 2>&1); then
+elif ! out=$(dotnet list MagnetPlugin.slnx package --vulnerable --include-transitive --source "$FEED" 2>&1); then
   echo "WARNING: the package audit failed to run, so this step did not run:"
   echo "$out" | tail -3
 elif grep -q "has the following vulnerable packages" <<<"$out"; then

@@ -3,6 +3,7 @@ namespace Loupedeck.MagnetPlugin.Helpers
     using System;
     using System.Diagnostics;
     using System.IO;
+    using System.Threading;
 
     /// <summary>
     /// Static facade over the SDK plugin log plus opt-in rotating file debug logging
@@ -11,17 +12,19 @@ namespace Loupedeck.MagnetPlugin.Helpers
     internal static class PluginLog
     {
         private const String DebugEnvVar = "MAGNET_DEBUG";
+        private const String DebugEnabledValue = "1";
         private const String DebugFlagFileName = "magnet_debug_enable.flag";
         private const String DebugLogFileName = "magnet_debug.log";
+        private const String DebugTimestampFormat = "yyyy-MM-dd HH:mm:ss.fff";
         private const Int64 MaxDebugLogBytes = 5 * 1024 * 1024;
         private const Int32 MaxRotatedFiles = 3;
 
-        private static readonly Object DebugLock = new();
+        private static readonly Lock DebugLock = new();
         private static volatile PluginLogFile? _pluginLogFile;
 
         public static void Init(PluginLogFile pluginLogFile)
         {
-            pluginLogFile.CheckNullArgument(nameof(pluginLogFile));
+            ArgumentNullException.ThrowIfNull(pluginLogFile);
             PluginLog._pluginLogFile = pluginLogFile;
         }
 
@@ -43,31 +46,44 @@ namespace Loupedeck.MagnetPlugin.Helpers
 
         public static void Error(Exception ex, String text) => PluginLog._pluginLogFile?.Error(ex, text);
 
-        public static void Debug(String text)
+        public static void Debug(String text) => WriteDebug(text, ex: null);
+
+        public static void Debug(Exception ex, String text) => WriteDebug(text, ex);
+
+        public static void Debug(Func<String> messageFactory)
         {
-            if (!IsDebugEnabled())
+            ArgumentNullException.ThrowIfNull(messageFactory);
+            if (!CheckDebugEnabled())
             {
                 return;
             }
 
-            WriteDebugLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {text}");
+            WriteDebugLine(FormatDebugLine(messageFactory(), ex: null));
         }
 
-        public static void Debug(Exception ex, String text)
+        private static void WriteDebug(String text, Exception? ex)
         {
-            if (!IsDebugEnabled())
+            if (!CheckDebugEnabled())
             {
                 return;
             }
 
-            WriteDebugLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} | {text} | {ex}");
+            WriteDebugLine(FormatDebugLine(text, ex));
         }
 
-        private static Boolean IsDebugEnabled()
+        private static String FormatDebugLine(String text, Exception? ex)
+        {
+            var timestamp = DateTime.Now.ToString(DebugTimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
+            return ex is null
+                ? $"{timestamp} | {text}"
+                : $"{timestamp} | {text} | {ex}";
+        }
+
+        private static Boolean CheckDebugEnabled()
         {
             try
             {
-                if (String.Equals(Environment.GetEnvironmentVariable(DebugEnvVar), "1", StringComparison.Ordinal))
+                if (String.Equals(Environment.GetEnvironmentVariable(DebugEnvVar), DebugEnabledValue, StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -75,7 +91,7 @@ namespace Loupedeck.MagnetPlugin.Helpers
                 var flagPath = Path.Combine(Path.GetTempPath(), DebugFlagFileName);
                 return File.Exists(flagPath);
             }
-            catch
+            catch (Exception)
             {
                 return false;
             }
@@ -91,7 +107,7 @@ namespace Loupedeck.MagnetPlugin.Helpers
                     RotateIfNeeded(logPath);
                     File.AppendAllText(logPath, line + Environment.NewLine);
                 }
-                catch
+                catch (Exception)
                 {
                     // Debug file logging is strictly opt-in and non-fatal.
                 }

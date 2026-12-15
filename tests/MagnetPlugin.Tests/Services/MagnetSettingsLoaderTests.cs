@@ -2,10 +2,24 @@ namespace MagnetPlugin.Tests.Services
 {
     using System;
     using System.IO;
+    using System.Text;
+    using System.Threading;
+    using Loupedeck.MagnetPlugin.Models;
     using Loupedeck.MagnetPlugin.Services;
 
-    public class MagnetSettingsLoaderTests : IDisposable
+    public sealed class MagnetSettingsLoaderTests : IDisposable
     {
+        private const String SampleCommandJson = """
+        [
+          {
+            "id": "cmd-left",
+            "name": "command:default.name.left",
+            "category": "custom",
+            "keyboardShortcut": { "enabled": true, "shortcut": { "carbonKeyCode": 123, "carbonModifiers": 6144 } }
+          }
+        ]
+        """;
+
         private readonly String _tempDir;
 
         public MagnetSettingsLoaderTests()
@@ -40,22 +54,7 @@ namespace MagnetPlugin.Tests.Services
         public void Load_MissingPlistWithValidAppDefaults_LoadsFromFallbackJson()
         {
             var missingPlist = Path.Combine(this._tempDir, "missing.plist");
-            var resourcesDir = Path.Combine(this._tempDir, "Resources");
-            Directory.CreateDirectory(resourcesDir);
-
-            File.WriteAllText(
-                Path.Combine(resourcesDir, "HorizontalCommands.json"),
-                """
-                [
-                  {
-                    "id": "cmd-left",
-                    "name": "command:default.name.left",
-                    "category": "custom",
-                    "keyboardShortcut": { "enabled": true, "shortcut": { "carbonKeyCode": 123, "carbonModifiers": 6144 } }
-                  }
-                ]
-                """);
-
+            var resourcesDir = this.WriteFallbackJson(SampleCommandJson);
             var loader = new MagnetSettingsLoader(missingPlist, resourcesDir);
 
             var result = loader.Load();
@@ -70,10 +69,7 @@ namespace MagnetPlugin.Tests.Services
         public void Load_CorruptFallbackJson_ReturnsFailureWithoutThrowing()
         {
             var missingPlist = Path.Combine(this._tempDir, "missing.plist");
-            var resourcesDir = Path.Combine(this._tempDir, "Resources");
-            Directory.CreateDirectory(resourcesDir);
-            File.WriteAllText(Path.Combine(resourcesDir, "HorizontalCommands.json"), "{ invalid json");
-
+            var resourcesDir = this.WriteFallbackJson("{ invalid json");
             var loader = new MagnetSettingsLoader(missingPlist, resourcesDir);
 
             var result = loader.Load();
@@ -81,6 +77,115 @@ namespace MagnetPlugin.Tests.Services
             Assert.False(result.Success);
             Assert.Null(result.Catalog);
             Assert.False(String.IsNullOrWhiteSpace(result.ErrorMessage));
+        }
+
+        [Fact]
+        public void Load_PreCancelledToken_ReturnsFailureImmediately()
+        {
+            var resourcesDir = this.WriteFallbackJson(SampleCommandJson);
+            var loader = new MagnetSettingsLoader(Path.Combine(this._tempDir, "missing.plist"), resourcesDir);
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            var result = loader.Load(cts.Token);
+
+            Assert.False(result.Success);
+            Assert.Null(result.Catalog);
+            Assert.Contains("cancelled", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void Load_ValidUserPlist_LoadsCommandsViaPlutilOnMacOS()
+        {
+            if (!OperatingSystem.IsMacOS())
+            {
+                return;
+            }
+
+            var plistPath = Path.Combine(this._tempDir, MagnetConstants.DefaultPlistFileName);
+            var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(SampleCommandJson));
+            File.WriteAllText(
+                plistPath,
+                $"""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                    <key>horizontalCommands</key>
+                    <data>{b64}</data>
+                </dict>
+                </plist>
+                """);
+
+            var loader = new MagnetSettingsLoader(plistPath, Path.Combine(this._tempDir, "unused-resources"));
+
+            var result = loader.Load();
+
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(plistPath, result.SourceDescription);
+            Assert.Single(result.Catalog!.Commands);
+            Assert.Equal("Left", result.Catalog.Commands[0].DisplayName);
+        }
+
+        [Fact]
+        public void Load_UserPlistWithoutCommandKeys_FallsBackToAppDefaultsOnMacOS()
+        {
+            if (!OperatingSystem.IsMacOS())
+            {
+                return;
+            }
+
+            var plistPath = Path.Combine(this._tempDir, MagnetConstants.DefaultPlistFileName);
+            File.WriteAllText(
+                plistPath,
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                    <key>launchOnLogin</key>
+                    <true/>
+                </dict>
+                </plist>
+                """);
+
+            var resourcesDir = this.WriteFallbackJson(SampleCommandJson);
+            var loader = new MagnetSettingsLoader(plistPath, resourcesDir);
+
+            var result = loader.Load();
+
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal(resourcesDir, result.SourceDescription);
+            Assert.Single(result.Catalog!.Commands);
+        }
+
+        [Fact]
+        public void Load_CorruptUserPlist_ReturnsFailureWithoutFallingBackToAppDefaultsOnMacOS()
+        {
+            if (!OperatingSystem.IsMacOS())
+            {
+                return;
+            }
+
+            var plistPath = Path.Combine(this._tempDir, MagnetConstants.DefaultPlistFileName);
+            File.WriteAllText(plistPath, "<<< not a valid plist >>>");
+
+            var resourcesDir = this.WriteFallbackJson(SampleCommandJson);
+            var loader = new MagnetSettingsLoader(plistPath, resourcesDir);
+
+            var result = loader.Load();
+
+            Assert.False(result.Success);
+            Assert.Null(result.Catalog);
+            Assert.Equal(plistPath, result.SourceDescription);
+        }
+
+        private String WriteFallbackJson(String json)
+        {
+            var resourcesDir = Path.Combine(this._tempDir, "Resources");
+            Directory.CreateDirectory(resourcesDir);
+            File.WriteAllText(Path.Combine(resourcesDir, MagnetConstants.HorizontalCommandsFileName), json);
+            return resourcesDir;
         }
     }
 }

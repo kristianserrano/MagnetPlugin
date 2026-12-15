@@ -1,10 +1,13 @@
 namespace Loupedeck.MagnetPlugin.Services
 {
     using System;
+    using System.Collections.Frozen;
     using System.Collections.Generic;
+    using System.IO;
     using System.Linq;
     using System.Text;
     using System.Text.Json;
+    using System.Xml;
     using System.Xml.Linq;
     using Loupedeck.MagnetPlugin.Helpers;
     using Loupedeck.MagnetPlugin.Models;
@@ -12,117 +15,83 @@ namespace Loupedeck.MagnetPlugin.Services
     /// <summary>
     /// Parses Magnet 3.x preferences (XML plist containing base64 UTF-8 JSON under
     /// <c>horizontalCommands</c>/<c>verticalCommands</c>, or raw JSON command arrays)
-    /// into a categorized <see cref="MagnetCatalog"/>.
+    /// into a <see cref="MagnetCatalog"/> grouped symmetrically by axis (Horizontal / Vertical)
+    /// and divider-separated numbered groups (<c>Group 1</c>, <c>Group 2</c>, …), omitting any empty groups or axes.
     /// </summary>
     internal static class MagnetSettingsParser
     {
-        public const String HorizontalCommandsKey = "horizontalCommands";
-        public const String VerticalCommandsKey = "verticalCommands";
+        private const String DefaultNamePrefix = "command:default.name.";
+        private const String DefaultNameRoot = "command:default.name";
 
-        public const String GroupHalves = "Halves";
-        public const String GroupQuarters = "Quarters";
-        public const String GroupThirds = "Thirds";
-        public const String GroupTwoThirds = "Two Thirds";
-        public const String GroupDisplays = "Displays";
-        public const String GroupWindow = "Window";
-        public const String GroupCustom = "Custom";
-        public const String GroupVertical = "Vertical";
+        private const String XmlDictElement = "dict";
+        private const String XmlKeyElement = "key";
+        private const String XmlDataElement = "data";
+        private const String XmlStringElement = "string";
 
-        private const Double HorizontalGridWidth = 24.0;
-        private const Double HorizontalGridHeight = 12.0;
-        private const Double VerticalGridWidth = 12.0;
-        private const Double VerticalGridHeight = 24.0;
+        private const String JsonPropId = "id";
+        private const String JsonPropName = "name";
+        private const String JsonPropCategory = "category";
+        private const String JsonPropSpecialType = "specialType";
+        private const String JsonPropAxis = "axis";
+        private const String JsonPropKeyboardShortcut = "keyboardShortcut";
+        private const String JsonPropEnabled = "enabled";
+        private const String JsonPropShortcut = "shortcut";
+        private const String JsonPropCarbonKeyCode = "carbonKeyCode";
+        private const String JsonPropCarbonModifiers = "carbonModifiers";
+        private const String JsonPropTargetArea = "targetArea";
+        private const String JsonPropArea = "area";
+        private const String JsonPropSegments = "segments";
+        private const String JsonPropFrame = "frame";
 
-        private static readonly IReadOnlyDictionary<String, String> DefaultLocalizedNames =
+        private const String JsonCategoryDivider = "divider";
+        private const String JsonCategoryCustom = "custom";
+        private const String JsonAxisVertical = "vertical";
+
+        // Display-name fallback for Magnet's internal localization keys (e.g., "command:default.name.left").
+        // Grouping never inspects names or translations; only command labels use this lookup.
+        private static readonly FrozenDictionary<String, String> DefaultLocalizedNames =
             new Dictionary<String, String>(StringComparer.Ordinal)
             {
-                ["command:default.name"] = "Command",
-                ["command:default.name.left"] = "Left",
-                ["command:default.name.right"] = "Right",
-                ["command:default.name.up"] = "Top",
-                ["command:default.name.down"] = "Bottom",
-                ["command:default.name.topLeft"] = "Top Left",
-                ["command:default.name.topRight"] = "Top Right",
-                ["command:default.name.bottomLeft"] = "Bottom Left",
-                ["command:default.name.bottomRight"] = "Bottom Right",
-                ["command:default.name.leftThird"] = "Left Third",
-                ["command:default.name.centerThird"] = "Center Third",
-                ["command:default.name.rightThird"] = "Right Third",
-                ["command:default.name.topThird"] = "Top Third",
-                ["command:default.name.bottomThird"] = "Bottom Third",
-                ["command:default.name.leftTwoThirds"] = "Left Two Thirds",
-                ["command:default.name.centerTwoThirds"] = "Center Two Thirds",
-                ["command:default.name.rightTwoThirds"] = "Right Two Thirds",
-                ["command:default.name.topTwoThirds"] = "Top Two Thirds",
-                ["command:default.name.bottomTwoThirds"] = "Bottom Two Thirds",
-                ["command:default.name.nextDisplay"] = "Next Display",
-                ["command:default.name.previousDisplay"] = "Previous Display",
-                ["command:default.name.maximize"] = "Maximize",
-                ["command:default.name.center"] = "Center",
-                ["command:default.name.restore"] = "Restore",
-                ["command:default.name.stayOnTop"] = "Stay On Top",
-                ["command:default.name.settings"] = "Settings",
-            };
+                [DefaultNameRoot] = MagnetConstants.LabelCommand,
+                [DefaultNamePrefix + "left"] = "Left",
+                [DefaultNamePrefix + "right"] = "Right",
+                [DefaultNamePrefix + "up"] = "Top",
+                [DefaultNamePrefix + "down"] = "Bottom",
+                [DefaultNamePrefix + "topLeft"] = "Top Left",
+                [DefaultNamePrefix + "topRight"] = "Top Right",
+                [DefaultNamePrefix + "bottomLeft"] = "Bottom Left",
+                [DefaultNamePrefix + "bottomRight"] = "Bottom Right",
+                [DefaultNamePrefix + "leftThird"] = "Left Third",
+                [DefaultNamePrefix + "centerThird"] = "Center Third",
+                [DefaultNamePrefix + "rightThird"] = "Right Third",
+                [DefaultNamePrefix + "topThird"] = "Top Third",
+                [DefaultNamePrefix + "bottomThird"] = "Bottom Third",
+                [DefaultNamePrefix + "leftTwoThirds"] = "Left Two Thirds",
+                [DefaultNamePrefix + "centerTwoThirds"] = "Center Two Thirds",
+                [DefaultNamePrefix + "rightTwoThirds"] = "Right Two Thirds",
+                [DefaultNamePrefix + "topTwoThirds"] = "Top Two Thirds",
+                [DefaultNamePrefix + "bottomTwoThirds"] = "Bottom Two Thirds",
+                [DefaultNamePrefix + "nextDisplay"] = "Next Display",
+                [DefaultNamePrefix + "previousDisplay"] = "Previous Display",
+                [DefaultNamePrefix + "maximize"] = "Maximize",
+                [DefaultNamePrefix + "center"] = "Center",
+                [DefaultNamePrefix + "restore"] = "Restore",
+                [DefaultNamePrefix + "stayOnTop"] = "Stay On Top",
+                [DefaultNamePrefix + "settings"] = "Settings",
+            }.ToFrozenDictionary(StringComparer.Ordinal);
 
-        private static readonly HashSet<String> HalvesKeys = new(StringComparer.OrdinalIgnoreCase)
+        private static readonly XmlReaderSettings SafeXmlSettings = new()
         {
-            "command:default.name.left", "command:default.name.right",
-            "command:default.name.up", "command:default.name.down",
-            "expandWindowWestComboKey", "expandWindowEastComboKey",
-            "expandWindowNorthComboKey", "expandWindowSouthComboKey",
-            "Left", "Right", "Top", "Bottom",
-        };
-
-        private static readonly HashSet<String> QuartersKeys = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "command:default.name.topLeft", "command:default.name.topRight",
-            "command:default.name.bottomLeft", "command:default.name.bottomRight",
-            "expandWindowNorthWestComboKey", "expandWindowNorthEastComboKey",
-            "expandWindowSouthWestComboKey", "expandWindowSouthEastComboKey",
-            "Top Left", "Top Right", "Bottom Left", "Bottom Right",
-        };
-
-        private static readonly HashSet<String> ThirdsKeys = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "command:default.name.leftThird", "command:default.name.centerThird",
-            "command:default.name.rightThird", "command:default.name.topThird",
-            "command:default.name.bottomThird",
-            "expandWindowLeftThirdComboKey", "expandWindowCenterThirdComboKey",
-            "expandWindowRightThirdComboKey",
-            "Left Third", "Center Third", "Right Third", "Top Third", "Bottom Third",
-        };
-
-        private static readonly HashSet<String> TwoThirdsKeys = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "command:default.name.leftTwoThirds", "command:default.name.centerTwoThirds",
-            "command:default.name.rightTwoThirds", "command:default.name.topTwoThirds",
-            "command:default.name.bottomTwoThirds",
-            "expandWindowLeftTwoThirdsComboKey", "expandWindowRightTwoThirdsComboKey",
-            "Left Two Thirds", "Center Two Thirds", "Right Two Thirds", "Top Two Thirds", "Bottom Two Thirds",
-        };
-
-        private static readonly HashSet<String> DisplaysKeys = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "command:default.name.nextDisplay", "command:default.name.previousDisplay",
-            "moveWindowToNextDisplay", "moveWindowToPreviousDisplay",
-            "nextDisplay", "previousDisplay",
-            "Next Display", "Previous Display",
-        };
-
-        private static readonly HashSet<String> WindowKeys = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "command:default.name.maximize", "command:default.name.center",
-            "command:default.name.restore", "command:default.name.stayOnTop",
-            "maximizeWindowComboKey", "centerWindowComboKey", "restoreWindowComboKey",
-            "center", "restore", "stayOnTop",
-            "Maximize", "Center", "Restore", "Stay On Top",
+            DtdProcessing = DtdProcessing.Ignore,
+            XmlResolver = null,
         };
 
         /// <summary>
-        /// Parses an XML plist exported by <c>plutil -convert xml1</c>.
-        /// Returns <see langword="false"/> if the XML or embedded JSON is malformed.
+        /// Parses an XML plist exported by <c>plutil -convert xml1</c>, returning a typed
+        /// <see cref="MagnetParseStatus"/> so callers can distinguish missing command keys
+        /// (fresh install) from genuinely malformed data without matching error text.
         /// </summary>
-        public static Boolean TryParseXmlPlist(
+        public static MagnetParseStatus ParseXmlPlist(
             String xmlContent,
             String sourceDescription,
             out MagnetCatalog? catalog,
@@ -134,50 +103,65 @@ namespace Loupedeck.MagnetPlugin.Services
             if (String.IsNullOrWhiteSpace(xmlContent))
             {
                 errorMessage = "Magnet preferences XML was empty.";
-                return false;
+                return MagnetParseStatus.InvalidFormat;
             }
 
             XDocument doc;
             try
             {
-                doc = XDocument.Parse(xmlContent, LoadOptions.None);
+                using var stringReader = new StringReader(xmlContent);
+                using var xmlReader = XmlReader.Create(stringReader, SafeXmlSettings);
+                doc = XDocument.Load(xmlReader, LoadOptions.None);
             }
             catch (Exception ex)
             {
                 errorMessage = $"Failed to parse Magnet XML plist: {ex.Message}";
-                return false;
+                return MagnetParseStatus.InvalidFormat;
             }
 
-            var rootDict = doc.Root?.Element("dict");
-            if (rootDict == null)
+            var rootDict = doc.Root?.Element(XmlDictElement);
+            if (rootDict is null)
             {
                 errorMessage = "Magnet XML plist does not contain a root <dict> element.";
-                return false;
+                return MagnetParseStatus.InvalidFormat;
             }
 
-            if (!TryExtractCommandJson(rootDict, HorizontalCommandsKey, out var horizontalJson, out var horizontalError))
+            if (!TryExtractCommandJson(rootDict, MagnetConstants.HorizontalCommandsKey, out var horizontalJson, out var horizontalError))
             {
                 errorMessage = horizontalError;
-                return false;
+                return MagnetParseStatus.InvalidFormat;
             }
 
-            if (!TryExtractCommandJson(rootDict, VerticalCommandsKey, out var verticalJson, out var verticalError))
+            if (!TryExtractCommandJson(rootDict, MagnetConstants.VerticalCommandsKey, out var verticalJson, out var verticalError))
             {
                 errorMessage = verticalError;
-                return false;
+                return MagnetParseStatus.InvalidFormat;
             }
 
-            if (horizontalJson == null && verticalJson == null)
+            if (horizontalJson is null && verticalJson is null)
             {
-                errorMessage = "Magnet plist does not contain horizontalCommands or verticalCommands.";
-                return false;
+                errorMessage = $"Magnet plist does not contain {MagnetConstants.HorizontalCommandsKey} or {MagnetConstants.VerticalCommandsKey}.";
+                return MagnetParseStatus.MissingCommandKeys;
             }
 
-            return TryParseCommandJson(horizontalJson, verticalJson, sourceDescription, out catalog, out errorMessage);
+            return TryParseCommandJson(horizontalJson, verticalJson, sourceDescription, out catalog, out errorMessage)
+                ? MagnetParseStatus.Success
+                : MagnetParseStatus.InvalidFormat;
         }
 
         /// <summary>
-        /// Parses raw Magnet command JSON arrays (horizontal primary, plus any unique vertical-only shortcuts).
+        /// Convenience boolean wrapper over <see cref="ParseXmlPlist"/>.
+        /// </summary>
+        public static Boolean TryParseXmlPlist(
+            String xmlContent,
+            String sourceDescription,
+            out MagnetCatalog? catalog,
+            out String? errorMessage) =>
+            ParseXmlPlist(xmlContent, sourceDescription, out catalog, out errorMessage) == MagnetParseStatus.Success;
+
+        /// <summary>
+        /// Parses raw Magnet command JSON arrays symmetrically for Horizontal and Vertical axes,
+        /// grouping each axis by its dividers into non-empty <c>Group 1</c>, <c>Group 2</c>, … sections.
         /// </summary>
         public static Boolean TryParseCommandJson(
             String? horizontalJson,
@@ -192,86 +176,33 @@ namespace Loupedeck.MagnetPlugin.Services
             var skippedWithoutShortcut = 0;
             var skippedInvalid = 0;
 
-            List<RawMagnetCommand> horizontalRaw;
-            if (!String.IsNullOrWhiteSpace(horizontalJson))
+            if (!TryDeserializeOptionalRawArray(horizontalJson, MagnetAxis.Horizontal, out var horizontalRaw, out errorMessage)
+                || !TryDeserializeOptionalRawArray(verticalJson, MagnetAxis.Vertical, out var verticalRaw, out errorMessage))
             {
-                if (!TryDeserializeRawArray(horizontalJson, MagnetAxis.Horizontal, out horizontalRaw, out errorMessage))
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                horizontalRaw = new List<RawMagnetCommand>();
-            }
-
-            List<RawMagnetCommand> verticalRaw;
-            if (!String.IsNullOrWhiteSpace(verticalJson))
-            {
-                if (!TryDeserializeRawArray(verticalJson, MagnetAxis.Vertical, out verticalRaw, out errorMessage))
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                verticalRaw = new List<RawMagnetCommand>();
+                return false;
             }
 
             var allCommands = new List<MagnetCommand>();
             var groups = new List<MagnetGroup>();
-            var usedShortcuts = new HashSet<(Int32 KeyCode, Int32 Modifiers)>();
             var seenIds = new HashSet<String>(StringComparer.Ordinal);
-            var usedGroupNames = new Dictionary<String, Int32>(StringComparer.OrdinalIgnoreCase);
 
-            var horizontalSections = SplitByDividers(horizontalRaw);
-            var groupOrder = 0;
-
-            foreach (var section in horizontalSections)
-            {
-                var inferredBaseName = InferSectionName(section);
-                var groupName = DeduplicateGroupName(inferredBaseName, usedGroupNames);
-                var sectionCommands = BuildSectionCommands(
-                    section,
-                    groupName,
-                    groupOrder,
-                    MagnetAxis.Horizontal,
-                    seenIds,
-                    usedShortcuts,
-                    requireUniqueShortcut: false,
-                    ref skippedWithoutShortcut,
-                    ref skippedInvalid);
-
-                if (sectionCommands.Count > 0)
-                {
-                    groups.Add(new MagnetGroup(groupName, groupOrder, sectionCommands));
-                    allCommands.AddRange(sectionCommands);
-                    groupOrder++;
-                }
-            }
-
-            // Include any enabled Vertical-axis shortcuts whose (keyCode, modifiers) is not already
-            // represented in Horizontal (e.g., if the user disabled a shortcut on Horizontal or added a vertical-only one).
-            var verticalCommandsFlat = verticalRaw
-                .Where(c => !String.Equals(c.Category, "divider", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-
-            var verticalOnlyCommands = BuildSectionCommands(
-                verticalCommandsFlat,
-                GroupVertical,
-                groupOrder,
-                MagnetAxis.Vertical,
+            BuildAxisGroups(
+                horizontalRaw,
+                MagnetAxis.Horizontal,
                 seenIds,
-                usedShortcuts,
-                requireUniqueShortcut: true,
+                allCommands,
+                groups,
                 ref skippedWithoutShortcut,
                 ref skippedInvalid);
 
-            if (verticalOnlyCommands.Count > 0)
-            {
-                groups.Add(new MagnetGroup(GroupVertical, groupOrder, verticalOnlyCommands));
-                allCommands.AddRange(verticalOnlyCommands);
-            }
+            BuildAxisGroups(
+                verticalRaw,
+                MagnetAxis.Vertical,
+                seenIds,
+                allCommands,
+                groups,
+                ref skippedWithoutShortcut,
+                ref skippedInvalid);
 
             catalog = new MagnetCatalog(
                 allCommands,
@@ -287,7 +218,7 @@ namespace Loupedeck.MagnetPlugin.Services
         {
             if (String.IsNullOrWhiteSpace(rawName))
             {
-                return "Unnamed";
+                return MagnetConstants.LabelUnnamed;
             }
 
             if (DefaultLocalizedNames.TryGetValue(rawName, out var localized))
@@ -295,14 +226,48 @@ namespace Loupedeck.MagnetPlugin.Services
                 return localized;
             }
 
-            const String DefaultPrefix = "command:default.name.";
-            if (rawName.StartsWith(DefaultPrefix, StringComparison.Ordinal))
+            if (rawName.StartsWith(DefaultNamePrefix, StringComparison.Ordinal))
             {
-                var suffix = rawName.Substring(DefaultPrefix.Length);
+                var suffix = rawName[DefaultNamePrefix.Length..];
                 return HumanizeCamelCase(suffix);
             }
 
             return rawName.Trim();
+        }
+
+        private static void BuildAxisGroups(
+            List<RawMagnetCommand> rawItems,
+            MagnetAxis axis,
+            HashSet<String> seenIds,
+            List<MagnetCommand> allCommands,
+            List<MagnetGroup> groups,
+            ref Int32 skippedWithoutShortcut,
+            ref Int32 skippedInvalid)
+        {
+            var sections = SplitByDividers(rawItems);
+            var groupNumber = 0;
+
+            foreach (var section in sections)
+            {
+                var nextGroupName = MagnetConstants.FormatGroupName(groupNumber + 1);
+                var sectionCommands = BuildSectionCommands(
+                    section,
+                    axis,
+                    nextGroupName,
+                    seenIds,
+                    ref skippedWithoutShortcut,
+                    ref skippedInvalid);
+
+                // Omit divider sections with no enabled commands so empty groups are never produced.
+                if (sectionCommands.Count == 0)
+                {
+                    continue;
+                }
+
+                groupNumber++;
+                groups.Add(new MagnetGroup(axis, nextGroupName, sectionCommands));
+                allCommands.AddRange(sectionCommands);
+            }
         }
 
         private static Boolean TryExtractCommandJson(
@@ -318,13 +283,20 @@ namespace Loupedeck.MagnetPlugin.Services
             for (var i = 0; i < children.Count - 1; i++)
             {
                 var keyEl = children[i];
-                if (keyEl.Name != "key" || !String.Equals(keyEl.Value, targetKey, StringComparison.Ordinal))
+                if (keyEl.Name != XmlKeyElement)
                 {
                     continue;
                 }
 
                 var valueEl = children[i + 1];
-                if (valueEl.Name == "data")
+                i++; // Consume the paired value element in <key>/<value> plist dictionaries.
+
+                if (!String.Equals(keyEl.Value, targetKey, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (valueEl.Name == XmlDataElement)
                 {
                     try
                     {
@@ -339,7 +311,7 @@ namespace Loupedeck.MagnetPlugin.Services
                     }
                 }
 
-                if (valueEl.Name == "string")
+                if (valueEl.Name == XmlStringElement)
                 {
                     json = valueEl.Value;
                     return true;
@@ -352,13 +324,29 @@ namespace Loupedeck.MagnetPlugin.Services
             return true;
         }
 
+        private static Boolean TryDeserializeOptionalRawArray(
+            String? json,
+            MagnetAxis defaultAxis,
+            out List<RawMagnetCommand> items,
+            out String? errorMessage)
+        {
+            if (String.IsNullOrWhiteSpace(json))
+            {
+                items = [];
+                errorMessage = null;
+                return true;
+            }
+
+            return TryDeserializeRawArray(json, defaultAxis, out items, out errorMessage);
+        }
+
         private static Boolean TryDeserializeRawArray(
             String json,
             MagnetAxis defaultAxis,
             out List<RawMagnetCommand> items,
             out String? errorMessage)
         {
-            items = new List<RawMagnetCommand>();
+            items = [];
             errorMessage = null;
 
             try
@@ -391,13 +379,12 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private static RawMagnetCommand ParseRawElement(JsonElement el, MagnetAxis defaultAxis)
         {
-            var id = GetStringProperty(el, "id") ?? String.Empty;
-            var name = GetStringProperty(el, "name");
-            var category = GetStringProperty(el, "category") ?? "custom";
-            var legacyKey = GetStringProperty(el, "legacyKey");
-            var specialType = GetStringProperty(el, "specialType");
-            var axisStr = GetStringProperty(el, "axis");
-            var axis = String.Equals(axisStr, "vertical", StringComparison.OrdinalIgnoreCase)
+            var id = GetStringProperty(el, JsonPropId) ?? String.Empty;
+            var name = GetStringProperty(el, JsonPropName);
+            var category = GetStringProperty(el, JsonPropCategory) ?? JsonCategoryCustom;
+            var specialType = GetStringProperty(el, JsonPropSpecialType);
+            var axisStr = GetStringProperty(el, JsonPropAxis);
+            var axis = String.Equals(axisStr, JsonAxisVertical, StringComparison.OrdinalIgnoreCase)
                 ? MagnetAxis.Vertical
                 : defaultAxis;
 
@@ -405,22 +392,22 @@ namespace Loupedeck.MagnetPlugin.Services
             Int32? carbonKeyCode = null;
             Int32? carbonModifiers = null;
 
-            if (el.TryGetProperty("keyboardShortcut", out var ksEl) && ksEl.ValueKind == JsonValueKind.Object)
+            if (el.TryGetProperty(JsonPropKeyboardShortcut, out var ksEl) && ksEl.ValueKind == JsonValueKind.Object)
             {
-                shortcutEnabled = GetBoolProperty(ksEl, "enabled");
-                if (ksEl.TryGetProperty("shortcut", out var scEl) && scEl.ValueKind == JsonValueKind.Object)
+                shortcutEnabled = GetBoolProperty(ksEl, JsonPropEnabled);
+                if (ksEl.TryGetProperty(JsonPropShortcut, out var scEl) && scEl.ValueKind == JsonValueKind.Object)
                 {
-                    carbonKeyCode = GetIntProperty(scEl, "carbonKeyCode");
-                    carbonModifiers = GetIntProperty(scEl, "carbonModifiers");
+                    carbonKeyCode = GetIntProperty(scEl, JsonPropCarbonKeyCode);
+                    carbonModifiers = GetIntProperty(scEl, JsonPropCarbonModifiers);
                 }
             }
 
             var rects = new List<MagnetRect>();
-            if (el.TryGetProperty("targetArea", out var taEl)
+            if (el.TryGetProperty(JsonPropTargetArea, out var taEl)
                 && taEl.ValueKind == JsonValueKind.Object
-                && taEl.TryGetProperty("area", out var areaEl)
+                && taEl.TryGetProperty(JsonPropArea, out var areaEl)
                 && areaEl.ValueKind == JsonValueKind.Object
-                && areaEl.TryGetProperty("segments", out var segsEl)
+                && areaEl.TryGetProperty(JsonPropSegments, out var segsEl)
                 && segsEl.ValueKind == JsonValueKind.Array)
             {
                 foreach (var seg in segsEl.EnumerateArray())
@@ -436,7 +423,6 @@ namespace Loupedeck.MagnetPlugin.Services
                 id,
                 name,
                 category,
-                legacyKey,
                 specialType,
                 axis,
                 shortcutEnabled,
@@ -448,7 +434,7 @@ namespace Loupedeck.MagnetPlugin.Services
         private static Boolean TryParseSegmentFrame(JsonElement segment, out MagnetRect rect)
         {
             rect = new MagnetRect(0, 0, 0, 0);
-            if (!segment.TryGetProperty("frame", out var frameEl)
+            if (!segment.TryGetProperty(JsonPropFrame, out var frameEl)
                 || frameEl.ValueKind != JsonValueKind.Array
                 || frameEl.GetArrayLength() != 2)
             {
@@ -487,12 +473,12 @@ namespace Loupedeck.MagnetPlugin.Services
 
             foreach (var item in items)
             {
-                if (String.Equals(item.Category, "divider", StringComparison.OrdinalIgnoreCase))
+                if (String.Equals(item.Category, JsonCategoryDivider, StringComparison.OrdinalIgnoreCase))
                 {
                     if (current.Count > 0)
                     {
                         sections.Add(current);
-                        current = new List<RawMagnetCommand>();
+                        current = [];
                     }
 
                     continue;
@@ -509,112 +495,19 @@ namespace Loupedeck.MagnetPlugin.Services
             return sections;
         }
 
-        private static String InferSectionName(List<RawMagnetCommand> section)
-        {
-            var scores = new Dictionary<String, Int32>(StringComparer.Ordinal)
-            {
-                [GroupHalves] = 0,
-                [GroupQuarters] = 0,
-                [GroupThirds] = 0,
-                [GroupTwoThirds] = 0,
-                [GroupDisplays] = 0,
-                [GroupWindow] = 0,
-            };
-
-            foreach (var item in section)
-            {
-                var bucket = ClassifyCommand(item);
-                if (bucket != null && scores.ContainsKey(bucket))
-                {
-                    scores[bucket]++;
-                }
-            }
-
-            var best = scores
-                .Where(kv => kv.Value > 0)
-                .OrderByDescending(kv => kv.Value)
-                .FirstOrDefault();
-
-            return String.IsNullOrEmpty(best.Key) ? GroupCustom : best.Key;
-        }
-
-        private static String? ClassifyCommand(RawMagnetCommand item)
-        {
-            var displayName = ResolveDisplayName(item.RawName);
-
-            if (MatchesAny(item, displayName, DisplaysKeys))
-            {
-                return GroupDisplays;
-            }
-
-            if (MatchesAny(item, displayName, WindowKeys))
-            {
-                return GroupWindow;
-            }
-
-            if (MatchesAny(item, displayName, TwoThirdsKeys))
-            {
-                return GroupTwoThirds;
-            }
-
-            if (MatchesAny(item, displayName, ThirdsKeys))
-            {
-                return GroupThirds;
-            }
-
-            if (MatchesAny(item, displayName, QuartersKeys))
-            {
-                return GroupQuarters;
-            }
-
-            if (MatchesAny(item, displayName, HalvesKeys))
-            {
-                return GroupHalves;
-            }
-
-            return null;
-        }
-
-        private static Boolean MatchesAny(RawMagnetCommand item, String displayName, HashSet<String> keys)
-        {
-            return (!String.IsNullOrEmpty(item.RawName) && keys.Contains(item.RawName))
-                || (!String.IsNullOrEmpty(item.LegacyKey) && keys.Contains(item.LegacyKey))
-                || (!String.IsNullOrEmpty(item.SpecialType) && keys.Contains(item.SpecialType))
-                || keys.Contains(displayName);
-        }
-
-        private static String DeduplicateGroupName(String baseName, Dictionary<String, Int32> usedCounts)
-        {
-            if (!usedCounts.TryGetValue(baseName, out var count))
-            {
-                usedCounts[baseName] = 1;
-                return baseName;
-            }
-
-            count++;
-            usedCounts[baseName] = count;
-            return $"{baseName} {count}";
-        }
-
         private static List<MagnetCommand> BuildSectionCommands(
             List<RawMagnetCommand> rawCommands,
+            MagnetAxis sectionAxis,
             String groupName,
-            Int32 groupOrder,
-            MagnetAxis axis,
             HashSet<String> seenIds,
-            HashSet<(Int32 KeyCode, Int32 Modifiers)> usedShortcuts,
-            Boolean requireUniqueShortcut,
             ref Int32 skippedWithoutShortcut,
             ref Int32 skippedInvalid)
         {
             var results = new List<MagnetCommand>();
-            var gridWidth = axis == MagnetAxis.Vertical ? VerticalGridWidth : HorizontalGridWidth;
-            var gridHeight = axis == MagnetAxis.Vertical ? VerticalGridHeight : HorizontalGridHeight;
-            var orderInGroup = 0;
 
             foreach (var raw in rawCommands)
             {
-                if (!raw.ShortcutEnabled || raw.CarbonKeyCode == null || raw.CarbonModifiers == null)
+                if (!raw.ShortcutEnabled || raw.CarbonKeyCode is null || raw.CarbonModifiers is null)
                 {
                     skippedWithoutShortcut++;
                     continue;
@@ -624,12 +517,6 @@ namespace Loupedeck.MagnetPlugin.Services
                 {
                     PluginLog.Warning($"Skipping Magnet command '{raw.RawName ?? "<unnamed>"}' because it has no ID.");
                     skippedInvalid++;
-                    continue;
-                }
-
-                var shortcutPair = (raw.CarbonKeyCode.Value, raw.CarbonModifiers.Value);
-                if (requireUniqueShortcut && usedShortcuts.Contains(shortcutPair))
-                {
                     continue;
                 }
 
@@ -654,7 +541,13 @@ namespace Loupedeck.MagnetPlugin.Services
                     continue;
                 }
 
-                usedShortcuts.Add(shortcutPair);
+                var commandAxis = raw.Axis;
+                var gridWidth = commandAxis == MagnetAxis.Vertical
+                    ? MagnetConstants.VerticalGridWidth
+                    : MagnetConstants.HorizontalGridWidth;
+                var gridHeight = commandAxis == MagnetAxis.Vertical
+                    ? MagnetConstants.VerticalGridHeight
+                    : MagnetConstants.HorizontalGridHeight;
 
                 var shortcut = new MagnetShortcut(
                     raw.CarbonKeyCode.Value,
@@ -665,18 +558,14 @@ namespace Loupedeck.MagnetPlugin.Services
 
                 results.Add(new MagnetCommand(
                     Id: raw.Id,
-                    RawName: raw.RawName ?? String.Empty,
                     DisplayName: ResolveDisplayName(raw.RawName),
                     GroupName: groupName,
-                    Axis: axis,
-                    Category: raw.Category,
+                    Axis: sectionAxis,
                     SpecialType: raw.SpecialType,
                     Shortcut: shortcut,
                     TargetRects: raw.TargetRects,
                     GridWidth: gridWidth,
-                    GridHeight: gridHeight,
-                    GroupOrder: groupOrder,
-                    OrderInGroup: orderInGroup++));
+                    GridHeight: gridHeight));
             }
 
             return results;
@@ -709,7 +598,7 @@ namespace Loupedeck.MagnetPlugin.Services
         {
             if (String.IsNullOrWhiteSpace(text))
             {
-                return "Command";
+                return MagnetConstants.LabelCommand;
             }
 
             var sb = new StringBuilder(text.Length + 4);
@@ -738,7 +627,6 @@ namespace Loupedeck.MagnetPlugin.Services
             String Id,
             String? RawName,
             String Category,
-            String? LegacyKey,
             String? SpecialType,
             MagnetAxis Axis,
             Boolean ShortcutEnabled,

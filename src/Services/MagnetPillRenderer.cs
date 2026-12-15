@@ -7,87 +7,80 @@ namespace Loupedeck.MagnetPlugin.Services
     using System.IO.Compression;
     using Loupedeck.MagnetPlugin.Models;
 
+    internal enum MagnetPillPalette
+    {
+        /// <summary>Muted slate-blue pill with vibrant Magnet blue active region (for dark key backgrounds).</summary>
+        Default,
+
+        /// <summary>Deep blue pill with crisp white active region (for Magnet blue folder key backgrounds).</summary>
+        OnBlue,
+    }
+
     /// <summary>
     /// Renders anti-aliased Magnet-style rounded-pill tiling glyphs directly to RGBA PNG bytes
-    /// (muted slate-blue rounded display pill + flush vibrant Magnet blue active region, matching
-    /// Magnet 3.x's sidebar icon language without external graphics dependencies).
+    /// without external graphics dependencies.
     /// </summary>
     internal static class MagnetPillRenderer
     {
-        // Colors sampled from Magnet 3.0.7's dark-mode sidebar icon language.
-        private static readonly Rgba PillBase = new(35, 84, 138, 255);      // #23548A muted slate-blue pill
-        private static readonly Rgba ActiveBlue = new(10, 132, 255, 255);   // #0A84FF vibrant Magnet blue
-        private static readonly Rgba SecondaryBlue = new(24, 104, 196, 255);
-        private static readonly Rgba DividerTint = new(22, 48, 80, 255);
+        public const Int32 MinDimension = 8;
+        public const Int32 MaxDimension = 512;
+
+        private const Int32 BytesPerPixel = 4;
+        private const Double OuterRadiusRatio = 0.22;
+        private const Double MinOuterRadius = 3.0;
+        private const Double InnerRadiusRatio = 0.11;
+        private const Double MinInnerRadius = 1.5;
+        private const Double SpecialInnerRadiusRatio = 0.12;
+        private const Double CenteredInnerRadiusRatio = 0.13;
+        private const Double MinSpecialInnerRadius = 2.0;
+        private const Double MinTilePixelSize = 4.0;
+        private const Double FlushEdgePaddingExtra = 2.0;
+        private const Double FlushEdgeEpsilon = 0.01;
+        private const Double MaxCornerRadiusFraction = 0.45;
+
+        private const Byte PngBitDepth = 8;
+        private const Byte PngColorTypeRgba = 6;
+        private const Int32 PngIhdrLength = 13;
+        private const UInt32 CrcInitial = 0xFFFFFFFFu;
+        private const UInt32 CrcPolynomial = 0xEDB88320u;
+        private const Int32 CrcTableSize = 256;
+
+        // Default dark-background palette sampled from Magnet 3.0.7's dark-mode sidebar icon language.
+        private static readonly PaletteColors DefaultPalette = new(
+            PillBase: new Rgba(35, 84, 138, 255),
+            Active: new Rgba(MagnetConstants.MagnetBlueR, MagnetConstants.MagnetBlueG, MagnetConstants.MagnetBlueB, 255),
+            Secondary: new Rgba(24, 104, 196, 255));
+
+        // High-contrast palette for pills drawn on top of a vibrant Magnet blue (#0A84FF) folder key background.
+        private static readonly PaletteColors OnBluePalette = new(
+            PillBase: new Rgba(7, 87, 178, 255),
+            Active: new Rgba(255, 255, 255, 255),
+            Secondary: new Rgba(140, 196, 255, 255));
 
         private static readonly UInt32[] CrcTable = BuildCrcTable();
 
-        public static Byte[] RenderCommandGlyphPng(MagnetCommand command, Int32 width, Int32 height)
+        internal static ReadOnlySpan<Byte> PngHeaderSignature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+        public static Byte[] RenderCommandGlyphPng(
+            MagnetCommand command,
+            Int32 width,
+            Int32 height,
+            MagnetPillPalette palette = MagnetPillPalette.Default)
         {
             ArgumentNullException.ThrowIfNull(command);
             ValidateDimensions(width, height);
 
-            var pixels = new Byte[width * height * 4];
-            var outerRadius = Math.Max(3.0, Math.Min(width, height) * 0.22);
+            var colors = palette == MagnetPillPalette.OnBlue ? OnBluePalette : DefaultPalette;
+            var pixels = new Byte[width * height * BytesPerPixel];
+            var outerRadius = Math.Max(MinOuterRadius, Math.Min(width, height) * OuterRadiusRatio);
 
             if (command.TargetRects.Count > 0)
             {
-                RenderGeometricPill(pixels, width, height, outerRadius, command.TargetRects, command.GridWidth, command.GridHeight);
+                RenderGeometricPill(pixels, width, height, outerRadius, colors, command.TargetRects, command.GridWidth, command.GridHeight);
             }
             else
             {
-                RenderSpecialPill(pixels, width, height, outerRadius, command.SpecialType);
-            }
-
-            return EncodeRgbaPng(pixels, width, height);
-        }
-
-        public static Byte[] RenderCategoryGlyphPng(String groupName, Int32 width, Int32 height)
-        {
-            ValidateDimensions(width, height);
-
-            var pixels = new Byte[width * height * 4];
-            var outerRadius = Math.Max(3.0, Math.Min(width, height) * 0.22);
-
-            if (String.Equals(groupName, MagnetSettingsParser.GroupDisplays, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderDisplayChevronPill(pixels, width, height, outerRadius, pointRight: true);
-            }
-            else if (String.Equals(groupName, MagnetSettingsParser.GroupHalves, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderGeometricPill(pixels, width, height, outerRadius, new[] { new MagnetRect(0, 0, 12, 12) }, 24, 12);
-                DrawVerticalSeparator(pixels, width, height, outerRadius, 0.5);
-            }
-            else if (String.Equals(groupName, MagnetSettingsParser.GroupQuarters, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderGeometricPill(pixels, width, height, outerRadius, new[] { new MagnetRect(0, 0, 12, 6) }, 24, 12);
-                DrawVerticalSeparator(pixels, width, height, outerRadius, 0.5);
-                DrawHorizontalSeparator(pixels, width, height, outerRadius, 0.5);
-            }
-            else if (String.Equals(groupName, MagnetSettingsParser.GroupThirds, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderGeometricPill(pixels, width, height, outerRadius, new[] { new MagnetRect(0, 0, 8, 12) }, 24, 12);
-                DrawVerticalSeparator(pixels, width, height, outerRadius, 1.0 / 3.0);
-                DrawVerticalSeparator(pixels, width, height, outerRadius, 2.0 / 3.0);
-            }
-            else if (String.Equals(groupName, MagnetSettingsParser.GroupTwoThirds, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderGeometricPill(pixels, width, height, outerRadius, new[] { new MagnetRect(0, 0, 16, 12) }, 24, 12);
-                DrawVerticalSeparator(pixels, width, height, outerRadius, 2.0 / 3.0);
-            }
-            else if (String.Equals(groupName, MagnetSettingsParser.GroupWindow, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderCenteredWindowPill(pixels, width, height, outerRadius);
-            }
-            else if (String.Equals(groupName, MagnetSettingsParser.GroupVertical, StringComparison.OrdinalIgnoreCase))
-            {
-                RenderGeometricPill(pixels, width, height, outerRadius, new[] { new MagnetRect(0, 0, 12, 12) }, 12, 24);
-                DrawHorizontalSeparator(pixels, width, height, outerRadius, 0.5);
-            }
-            else
-            {
-                // Custom category: floating rounded window tile inside the Magnet pill
-                RenderGeometricPill(pixels, width, height, outerRadius, new[] { new MagnetRect(6, 3, 12, 6) }, 24, 12);
+                RenderSpecialPill(pixels, width, height, outerRadius, colors, command.SpecialType);
             }
 
             return EncodeRgbaPng(pixels, width, height);
@@ -98,13 +91,14 @@ namespace Loupedeck.MagnetPlugin.Services
             Int32 width,
             Int32 height,
             Double outerRadius,
+            PaletteColors colors,
             IReadOnlyList<MagnetRect> segments,
             Double gridWidth,
             Double gridHeight)
         {
-            var innerRadius = Math.Max(1.5, Math.Min(width, height) * 0.11);
-            var safeGridW = gridWidth > 0 ? gridWidth : 24.0;
-            var safeGridH = gridHeight > 0 ? gridHeight : 12.0;
+            var innerRadius = Math.Max(MinInnerRadius, Math.Min(width, height) * InnerRadiusRatio);
+            var safeGridW = gridWidth > 0 ? gridWidth : MagnetConstants.HorizontalGridWidth;
+            var safeGridH = gridHeight > 0 ? gridHeight : MagnetConstants.HorizontalGridHeight;
 
             var pixelRects = new List<(Double Left, Double Top, Double Right, Double Bottom)>(segments.Count);
             foreach (var seg in segments)
@@ -115,39 +109,39 @@ namespace Loupedeck.MagnetPlugin.Services
                 var bottom = ((seg.Y + seg.Height) / safeGridH) * height;
 
                 // Ensure even tiny custom tiles (like Mini) remain clearly visible.
-                if (right - left < 4.0)
+                if (right - left < MinTilePixelSize)
                 {
                     var mid = (left + right) * 0.5;
-                    left = mid - 2.0;
-                    right = mid + 2.0;
+                    left = mid - (MinTilePixelSize * 0.5);
+                    right = mid + (MinTilePixelSize * 0.5);
                 }
 
-                if (bottom - top < 4.0)
+                if (bottom - top < MinTilePixelSize)
                 {
                     var mid = (top + bottom) * 0.5;
-                    top = mid - 2.0;
-                    bottom = mid + 2.0;
+                    top = mid - (MinTilePixelSize * 0.5);
+                    bottom = mid + (MinTilePixelSize * 0.5);
                 }
 
                 // Extend flush edges past the outer pill boundary so the outer pill's SDF cleanly clips
                 // them into matching rounded corners (matching Magnet's sidebar icon style).
-                var pad = innerRadius + 2.0;
-                if (seg.X <= 0.01)
+                var pad = innerRadius + FlushEdgePaddingExtra;
+                if (seg.X <= FlushEdgeEpsilon)
                 {
                     left -= pad;
                 }
 
-                if (seg.Y <= 0.01)
+                if (seg.Y <= FlushEdgeEpsilon)
                 {
                     top -= pad;
                 }
 
-                if (seg.X + seg.Width >= safeGridW - 0.01)
+                if (seg.X + seg.Width >= safeGridW - FlushEdgeEpsilon)
                 {
                     right += pad;
                 }
 
-                if (seg.Y + seg.Height >= safeGridH - 0.01)
+                if (seg.Y + seg.Height >= safeGridH - FlushEdgeEpsilon)
                 {
                     bottom += pad;
                 }
@@ -155,12 +149,14 @@ namespace Loupedeck.MagnetPlugin.Services
                 pixelRects.Add((left, top, right, bottom));
             }
 
-            RenderPillWithMask(pixels, width, height, outerRadius, (px, py) =>
+            RenderPillWithMask(pixels, width, height, outerRadius, colors, (px, py) =>
             {
                 var bestSdf = Double.PositiveInfinity;
                 foreach (var r in pixelRects)
                 {
-                    var radius = Math.Min(innerRadius, Math.Min((r.Right - r.Left) * 0.45, (r.Bottom - r.Top) * 0.45));
+                    var radius = Math.Min(
+                        innerRadius,
+                        Math.Min((r.Right - r.Left) * MaxCornerRadiusFraction, (r.Bottom - r.Top) * MaxCornerRadiusFraction));
                     var d = RoundedRectSdf(px, py, r.Left, r.Top, r.Right, r.Bottom, radius);
                     if (d < bestSdf)
                     {
@@ -177,107 +173,98 @@ namespace Loupedeck.MagnetPlugin.Services
             Int32 width,
             Int32 height,
             Double outerRadius,
+            PaletteColors colors,
             String? specialType)
         {
-            if (String.Equals(specialType, "nextDisplay", StringComparison.OrdinalIgnoreCase))
+            if (String.Equals(specialType, MagnetConstants.SpecialNextDisplay, StringComparison.OrdinalIgnoreCase))
             {
-                RenderDisplayChevronPill(pixels, width, height, outerRadius, pointRight: true);
-                return;
+                RenderDisplayChevronPill(pixels, width, height, outerRadius, colors, pointRight: true);
             }
-
-            if (String.Equals(specialType, "previousDisplay", StringComparison.OrdinalIgnoreCase))
+            else if (String.Equals(specialType, MagnetConstants.SpecialPreviousDisplay, StringComparison.OrdinalIgnoreCase))
             {
-                RenderDisplayChevronPill(pixels, width, height, outerRadius, pointRight: false);
-                return;
+                RenderDisplayChevronPill(pixels, width, height, outerRadius, colors, pointRight: false);
             }
-
-            if (String.Equals(specialType, "center", StringComparison.OrdinalIgnoreCase))
+            else if (String.Equals(specialType, MagnetConstants.SpecialRestore, StringComparison.OrdinalIgnoreCase))
             {
-                RenderCenteredWindowPill(pixels, width, height, outerRadius);
-                return;
+                RenderRestorePill(pixels, width, height, outerRadius, colors);
             }
-
-            if (String.Equals(specialType, "restore", StringComparison.OrdinalIgnoreCase))
+            else if (String.Equals(specialType, MagnetConstants.SpecialStayOnTop, StringComparison.OrdinalIgnoreCase))
             {
-                RenderRestorePill(pixels, width, height, outerRadius);
-                return;
+                RenderStayOnTopPill(pixels, width, height, outerRadius, colors);
             }
-
-            if (String.Equals(specialType, "stayOnTop", StringComparison.OrdinalIgnoreCase))
+            else
             {
-                RenderStayOnTopPill(pixels, width, height, outerRadius);
-                return;
+                // SpecialCenter and any unrecognized special type default to the centered window glyph.
+                RenderCenteredWindowPill(pixels, width, height, outerRadius, colors);
             }
-
-            RenderCenteredWindowPill(pixels, width, height, outerRadius);
         }
 
         /// <summary>
         /// Draws Magnet's exact Next/Previous Display sidebar glyph: a rounded display pill where
-        /// the vibrant blue region forms a bold directional arrow pointing right or left.
+        /// the active region forms a bold directional arrow pointing right or left.
         /// </summary>
         private static void RenderDisplayChevronPill(
             Byte[] pixels,
             Int32 width,
             Int32 height,
             Double outerRadius,
+            PaletteColors colors,
             Boolean pointRight)
         {
             var midY = height * 0.5;
             var tipX = pointRight ? width * 0.78 : width * 0.22;
             var shoulderX = pointRight ? width * 0.46 : width * 0.54;
             var slope = (tipX - shoulderX) / midY; // positive for right, negative for left
+            var invLen = 1.0 / Math.Sqrt(1.0 + (slope * slope));
 
-            RenderPillWithMask(pixels, width, height, outerRadius, (px, py) =>
+            RenderPillWithMask(pixels, width, height, outerRadius, colors, (px, py) =>
             {
                 var dy = Math.Abs(py - midY);
                 var edgeX = tipX - (slope * dy);
-                // Signed distance to the angled chevron front (normalized by normal length).
-                var invLen = 1.0 / Math.Sqrt(1.0 + (slope * slope));
                 var sdf = pointRight ? (px - edgeX) * invLen : (edgeX - px) * invLen;
                 return CoverageFromSdf(sdf);
             });
         }
 
-        private static void RenderCenteredWindowPill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius)
+        private static void RenderCenteredWindowPill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius, PaletteColors colors)
         {
             var padX = width * 0.22;
             var padY = height * 0.20;
-            var innerRadius = Math.Max(2.0, Math.Min(width, height) * 0.13);
+            var innerRadius = Math.Max(MinSpecialInnerRadius, Math.Min(width, height) * CenteredInnerRadiusRatio);
 
-            RenderPillWithMask(pixels, width, height, outerRadius, (px, py) =>
+            RenderPillWithMask(pixels, width, height, outerRadius, colors, (px, py) =>
             {
                 var d = RoundedRectSdf(px, py, padX, padY, width - padX, height - padY, innerRadius);
                 return CoverageFromSdf(d);
             });
         }
 
-        private static void RenderRestorePill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius)
+        private static void RenderRestorePill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius, PaletteColors colors)
         {
-            // Vibrant blue inner window resting in lower-left over muted full-screen pill.
-            var innerRadius = Math.Max(2.0, Math.Min(width, height) * 0.12);
+            // Active inner window resting in lower-left over muted full-screen pill.
+            var innerRadius = Math.Max(MinSpecialInnerRadius, Math.Min(width, height) * SpecialInnerRadiusRatio);
             var padX = width * 0.12;
             var padY = height * 0.14;
             var right = width * 0.68;
             var top = height * 0.30;
 
-            RenderPillWithMask(pixels, width, height, outerRadius, (px, py) =>
+            RenderPillWithMask(pixels, width, height, outerRadius, colors, (px, py) =>
             {
                 var d = RoundedRectSdf(px, py, padX, top, right, height - padY, innerRadius);
                 return CoverageFromSdf(d);
             });
         }
 
-        private static void RenderStayOnTopPill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius)
+        private static void RenderStayOnTopPill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius, PaletteColors colors)
         {
-            var innerRadius = Math.Max(2.0, Math.Min(width, height) * 0.12);
+            var innerRadius = Math.Max(MinSpecialInnerRadius, Math.Min(width, height) * SpecialInnerRadiusRatio);
             ForEachPillPixel(width, height, outerRadius, (x, y, px, py, outerAlpha) =>
             {
                 var backCov = CoverageFromSdf(RoundedRectSdf(px, py, width * 0.10, height * 0.14, width * 0.66, height * 0.72, innerRadius));
                 var frontCov = CoverageFromSdf(RoundedRectSdf(px, py, width * 0.32, height * 0.28, width * 0.90, height * 0.86, innerRadius));
 
-                var color = Lerp(PillBase, SecondaryBlue, backCov);
-                color = Lerp(color, ActiveBlue, frontCov);
+                var color = Lerp(colors.PillBase, colors.Secondary, backCov);
+                color = Lerp(color, colors.Active, frontCov);
                 WritePixel(pixels, width, x, y, color.WithAlpha((Byte)Math.Round(outerAlpha * 255.0)));
             });
         }
@@ -287,49 +274,14 @@ namespace Loupedeck.MagnetPlugin.Services
             Int32 width,
             Int32 height,
             Double outerRadius,
+            PaletteColors colors,
             Func<Double, Double, Double> activeCoverage)
         {
             ForEachPillPixel(width, height, outerRadius, (x, y, px, py, outerAlpha) =>
             {
                 var cov = activeCoverage(px, py);
-                var color = Lerp(PillBase, ActiveBlue, cov);
+                var color = Lerp(colors.PillBase, colors.Active, cov);
                 WritePixel(pixels, width, x, y, color.WithAlpha((Byte)Math.Round(outerAlpha * 255.0)));
-            });
-        }
-
-        private static void DrawVerticalSeparator(Byte[] pixels, Int32 width, Int32 height, Double outerRadius, Double fractionX)
-        {
-            var lineX = width * fractionX;
-            BlendSeparator(pixels, width, height, outerRadius, (px, _) => Math.Abs(px - lineX));
-        }
-
-        private static void DrawHorizontalSeparator(Byte[] pixels, Int32 width, Int32 height, Double outerRadius, Double fractionY)
-        {
-            var lineY = height * fractionY;
-            BlendSeparator(pixels, width, height, outerRadius, (_, py) => Math.Abs(py - lineY));
-        }
-
-        private static void BlendSeparator(
-            Byte[] pixels,
-            Int32 width,
-            Int32 height,
-            Double outerRadius,
-            Func<Double, Double, Double> distanceToLine)
-        {
-            const Double HalfWidth = 0.85;
-            ForEachPillPixel(width, height, outerRadius, (x, y, px, py, _) =>
-            {
-                var dist = distanceToLine(px, py);
-                var lineCov = Clamp01(HalfWidth + 0.5 - dist);
-                if (lineCov <= 0.0)
-                {
-                    return;
-                }
-
-                var idx = (y * width + x) * 4;
-                var existing = new Rgba(pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3]);
-                var blended = Lerp(existing, DividerTint, lineCov * 0.75);
-                WritePixel(pixels, width, x, y, blended.WithAlpha(existing.A));
             });
         }
 
@@ -381,7 +333,7 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private static Double CoverageFromSdf(Double sdf) => Clamp01(0.5 - sdf);
 
-        private static Double Clamp01(Double value) => value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+        private static Double Clamp01(Double value) => Math.Clamp(value, 0.0, 1.0);
 
         private static Rgba Lerp(Rgba a, Rgba b, Double t)
         {
@@ -395,7 +347,7 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private static void WritePixel(Byte[] pixels, Int32 width, Int32 x, Int32 y, Rgba color)
         {
-            var idx = (y * width + x) * 4;
+            var idx = (y * width + x) * BytesPerPixel;
             pixels[idx] = color.R;
             pixels[idx + 1] = color.G;
             pixels[idx + 2] = color.B;
@@ -404,27 +356,22 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private static void ValidateDimensions(Int32 width, Int32 height)
         {
-            if (width < 8 || width > 512)
-            {
-                throw new ArgumentOutOfRangeException(nameof(width), "Width must be between 8 and 512 pixels.");
-            }
-
-            if (height < 8 || height > 512)
-            {
-                throw new ArgumentOutOfRangeException(nameof(height), "Height must be between 8 and 512 pixels.");
-            }
+            ArgumentOutOfRangeException.ThrowIfLessThan(width, MinDimension);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(width, MaxDimension);
+            ArgumentOutOfRangeException.ThrowIfLessThan(height, MinDimension);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(height, MaxDimension);
         }
 
         private static Byte[] EncodeRgbaPng(Byte[] rgba, Int32 width, Int32 height)
         {
             using var output = new MemoryStream();
-            output.Write(new Byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+            output.Write(PngHeaderSignature);
 
-            var ihdr = new Byte[13];
-            BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), width);
-            BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), height);
-            ihdr[8] = 8; // bit depth
-            ihdr[9] = 6; // RGBA
+            Span<Byte> ihdr = stackalloc Byte[PngIhdrLength];
+            BinaryPrimitives.WriteInt32BigEndian(ihdr[..4], width);
+            BinaryPrimitives.WriteInt32BigEndian(ihdr.Slice(4, 4), height);
+            ihdr[8] = PngBitDepth;
+            ihdr[9] = PngColorTypeRgba;
             ihdr[10] = 0;
             ihdr[11] = 0;
             ihdr[12] = 0;
@@ -433,7 +380,7 @@ namespace Loupedeck.MagnetPlugin.Services
             using var compressed = new MemoryStream();
             using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
             {
-                var rowBytes = width * 4;
+                var rowBytes = width * BytesPerPixel;
                 var row = new Byte[rowBytes + 1];
                 row[0] = 0; // filter type None
                 for (var y = 0; y < height; y++)
@@ -443,20 +390,23 @@ namespace Loupedeck.MagnetPlugin.Services
                 }
             }
 
-            WriteChunk(output, "IDAT"u8, compressed.ToArray());
-            WriteChunk(output, "IEND"u8, Array.Empty<Byte>());
+            var idatSpan = compressed.TryGetBuffer(out var buffer)
+                ? buffer.AsSpan()
+                : compressed.ToArray().AsSpan();
+            WriteChunk(output, "IDAT"u8, idatSpan);
+            WriteChunk(output, "IEND"u8, ReadOnlySpan<Byte>.Empty);
             return output.ToArray();
         }
 
-        private static void WriteChunk(Stream stream, ReadOnlySpan<Byte> chunkType, Byte[] data)
+        private static void WriteChunk(Stream stream, ReadOnlySpan<Byte> chunkType, ReadOnlySpan<Byte> data)
         {
             Span<Byte> lenBytes = stackalloc Byte[4];
             BinaryPrimitives.WriteInt32BigEndian(lenBytes, data.Length);
             stream.Write(lenBytes);
             stream.Write(chunkType);
-            if (data.Length > 0)
+            if (!data.IsEmpty)
             {
-                stream.Write(data, 0, data.Length);
+                stream.Write(data);
             }
 
             var crc = ComputeCrc(chunkType, data);
@@ -465,9 +415,9 @@ namespace Loupedeck.MagnetPlugin.Services
             stream.Write(crcBytes);
         }
 
-        private static UInt32 ComputeCrc(ReadOnlySpan<Byte> chunkType, Byte[] data)
+        internal static UInt32 ComputeCrc(ReadOnlySpan<Byte> chunkType, ReadOnlySpan<Byte> data)
         {
-            var crc = 0xFFFFFFFFu;
+            var crc = CrcInitial;
             foreach (var b in chunkType)
             {
                 crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
@@ -478,18 +428,18 @@ namespace Loupedeck.MagnetPlugin.Services
                 crc = CrcTable[(crc ^ b) & 0xFF] ^ (crc >> 8);
             }
 
-            return crc ^ 0xFFFFFFFFu;
+            return crc ^ CrcInitial;
         }
 
         private static UInt32[] BuildCrcTable()
         {
-            var table = new UInt32[256];
-            for (UInt32 n = 0; n < 256; n++)
+            var table = new UInt32[CrcTableSize];
+            for (UInt32 n = 0; n < CrcTableSize; n++)
             {
                 var c = n;
                 for (var k = 0; k < 8; k++)
                 {
-                    c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                    c = (c & 1) != 0 ? CrcPolynomial ^ (c >> 1) : c >> 1;
                 }
 
                 table[n] = c;
@@ -497,6 +447,8 @@ namespace Loupedeck.MagnetPlugin.Services
 
             return table;
         }
+
+        private readonly record struct PaletteColors(Rgba PillBase, Rgba Active, Rgba Secondary);
 
         private readonly record struct Rgba(Byte R, Byte G, Byte B, Byte A)
         {

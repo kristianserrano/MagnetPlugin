@@ -1,11 +1,7 @@
 <Project>
-  <PropertyGroup>
-    <!-- Compiler Settings -->
-    <TargetFramework>net10.0</TargetFramework>
-    <LangVersion>latest</LangVersion>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
 
+  <PropertyGroup>
     <!-- Ensure Configuration is set for dotnet watch/project builds -->
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
 
@@ -29,10 +25,6 @@
 
     <!-- Configuration root path: bin/{Configuration}/ (where metadata/ and platform folders are siblings) -->
     <ConfigurationOutputPath>$(BaseOutputPath)$(Configuration)\</ConfigurationOutputPath>
-
-    <!-- Plugin API Directory (Platform-Specific) -->
-    <PluginApiDir Condition="$(OS) == 'Windows_NT'">C:\Program Files\Logi\LogiPluginService\</PluginApiDir>
-    <PluginApiDir Condition="$(OS) != 'Windows_NT'">/Applications/Utilities/LogiPluginService.app/Contents/MonoBundle/</PluginApiDir>
 
     <!-- Plugin Directory (Platform-Specific) -->
     <PluginDir Condition="$(OS) == 'Windows_NT'">$(LocalAppData)\Logi\LogiPluginService\Plugins\</PluginDir>

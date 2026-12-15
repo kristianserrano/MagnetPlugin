@@ -2,17 +2,19 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
 {
     using System;
     using System.Collections.Generic;
+    using System.Threading;
     using Loupedeck.MagnetPlugin.Helpers;
     using Loupedeck.MagnetPlugin.Models;
     using Loupedeck.MagnetPlugin.Services;
 
     /// <summary>
     /// Dynamically registers one individual command action parameter per enabled Magnet shortcut,
-    /// grouped in Options+ by Magnet's inferred command category (Halves, Quarters, Thirds, etc.).
+    /// grouped symmetrically in Options+ by axis and divider section (<c>Horizontal###Group 1</c>,
+    /// <c>Vertical###Group 1</c>, …) without producing empty groups.
     /// </summary>
     public class MagnetShortcutCommand : PluginDynamicCommand
     {
-        private readonly Object _syncRoot = new();
+        private readonly Lock _syncRoot = new();
         private readonly Dictionary<String, (String DisplayName, String GroupName)> _registeredParameters = new(StringComparer.Ordinal);
         private IMagnetService? _magnetService;
 
@@ -21,13 +23,13 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
         {
             this.DisplayName = "Magnet Shortcut";
             this.Description = "Triggers a configured Magnet window tiling keyboard shortcut.";
-            this.GroupName = "Magnet";
+            this.GroupName = MagnetConstants.PluginGroupName;
         }
 
         protected override Boolean OnLoad()
         {
             this._magnetService = ServiceLocator.TryGetMagnetService();
-            if (this._magnetService == null)
+            if (this._magnetService is null)
             {
                 PluginLog.Warning("MagnetShortcutCommand.OnLoad: IMagnetService is not registered yet.");
                 return true;
@@ -40,7 +42,7 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
 
         protected override Boolean OnUnload()
         {
-            if (this._magnetService != null)
+            if (this._magnetService is not null)
             {
                 this._magnetService.CatalogChanged -= this.OnCatalogChanged;
                 this._magnetService = null;
@@ -51,8 +53,8 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
 
         protected override void RunCommand(String actionParameter)
         {
-            var service = this._magnetService ?? ServiceLocator.TryGetMagnetService();
-            if (service == null)
+            var service = this.GetService();
+            if (service is null)
             {
                 PluginLog.Warning($"Cannot run Magnet shortcut '{actionParameter}': MagnetService unavailable.");
                 return;
@@ -65,8 +67,8 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
 
         protected override BitmapImage GetCommandImage(String actionParameter, PluginImageSize imageSize)
         {
-            var service = this._magnetService ?? ServiceLocator.TryGetMagnetService();
-            if (service != null && service.TryGetCommand(actionParameter, out var command) && command != null)
+            var service = this.GetService();
+            if (service is not null && service.TryGetCommand(actionParameter, out var command) && command is not null)
             {
                 return MagnetIconRenderer.RenderCommandIcon(command, imageSize);
             }
@@ -74,10 +76,9 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
             return MagnetIconRenderer.RenderMissingIcon(imageSize);
         }
 
-        private void OnCatalogChanged(Object? sender, MagnetCatalog catalog)
-        {
-            this.SyncParameters(catalog);
-        }
+        private IMagnetService? GetService() => this._magnetService ?? ServiceLocator.TryGetMagnetService();
+
+        private void OnCatalogChanged(Object? sender, MagnetCatalog catalog) => this.SyncParameters(catalog);
 
         private void SyncParameters(MagnetCatalog catalog)
         {
@@ -91,7 +92,7 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
                 {
                     if (!catalog.ById.TryGetValue(kv.Key, out var current)
                         || !String.Equals(current.DisplayName, kv.Value.DisplayName, StringComparison.Ordinal)
-                        || !String.Equals(current.GroupName, kv.Value.GroupName, StringComparison.Ordinal))
+                        || !String.Equals(current.PickerGroupName, kv.Value.GroupName, StringComparison.Ordinal))
                     {
                         toRemove.Add(kv.Key);
                     }
@@ -104,7 +105,7 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
                     changed = true;
                 }
 
-                // Register commands in Magnet's group and command order.
+                // Register commands in Magnet's axis, group, and command order.
                 foreach (var command in catalog.Commands)
                 {
                     if (this._registeredParameters.ContainsKey(command.Id))
@@ -112,8 +113,8 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
                         continue;
                     }
 
-                    this.AddParameter(command.Id, command.DisplayName, command.GroupName);
-                    this._registeredParameters[command.Id] = (command.DisplayName, command.GroupName);
+                    this.AddParameter(command.Id, command.DisplayName, command.PickerGroupName);
+                    this._registeredParameters[command.Id] = (command.DisplayName, command.PickerGroupName);
                     changed = true;
                 }
 

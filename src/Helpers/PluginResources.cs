@@ -1,6 +1,7 @@
 namespace Loupedeck.MagnetPlugin.Helpers
 {
     using System;
+    using System.Collections.Generic;
     using System.IO;
     using System.Linq;
     using System.Reflection;
@@ -11,32 +12,22 @@ namespace Loupedeck.MagnetPlugin.Helpers
     /// </summary>
     internal static class PluginResources
     {
-        private static Assembly? _assembly;
+        private static volatile Assembly? _assembly;
 
         public static void Init(Assembly assembly)
         {
-            assembly.CheckNullArgument(nameof(assembly));
+            ArgumentNullException.ThrowIfNull(assembly);
             PluginResources._assembly = assembly;
         }
 
         public static String FindFile(String fileName)
         {
-            if (String.IsNullOrWhiteSpace(fileName))
-            {
-                throw new ArgumentException("Resource file name cannot be empty.", nameof(fileName));
-            }
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
 
             var assembly = PluginResources._assembly
                 ?? throw new InvalidOperationException("PluginResources.Init must be called before loading resources.");
 
-            var suffix = "." + fileName;
-            var match = assembly
-                .GetManifestResourceNames()
-                .FirstOrDefault(name =>
-                    String.Equals(name, fileName, StringComparison.OrdinalIgnoreCase)
-                    || name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
-
-            return match ?? throw new FileNotFoundException($"Embedded resource '{fileName}' was not found.", fileName);
+            return FindFileInNames(assembly.GetManifestResourceNames(), fileName);
         }
 
         public static BitmapImage ReadImage(String fileName)
@@ -45,6 +36,19 @@ namespace Loupedeck.MagnetPlugin.Helpers
                 ?? throw new InvalidOperationException("PluginResources.Init must be called before loading resources.");
 
             return assembly.ReadImage(PluginResources.FindFile(fileName));
+        }
+
+        internal static String FindFileInNames(IEnumerable<String> resourceNames, String fileName)
+        {
+            ArgumentNullException.ThrowIfNull(resourceNames);
+            ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+            var suffix = "." + fileName;
+            var match = resourceNames.FirstOrDefault(name =>
+                String.Equals(name, fileName, StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+
+            return match ?? throw new FileNotFoundException($"Embedded resource '{fileName}' was not found.", fileName);
         }
     }
 }

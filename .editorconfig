@@ -12,8 +12,8 @@ indent_style = space
 tab_width = 4
 
 # New line preferences
-end_of_line = crlf
-insert_final_newline = false
+end_of_line = lf
+insert_final_newline = true
 
 #### .NET Coding Conventions ####
 
@@ -241,3 +241,8 @@ dotnet_diagnostic.SA1633.severity = none
 
 dotnet_diagnostic.SX1309.severity = warning
 dotnet_diagnostic.SX1309S.severity = warning
+
+# Test projects use Method_Scenario_ExpectedResult naming with underscores.
+[tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = none
+

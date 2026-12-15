@@ -2,6 +2,7 @@ namespace Loupedeck.MagnetPlugin
 {
     using System;
     using System.IO;
+    using Loupedeck.MagnetPlugin.Models;
 
     /// <summary>
     /// Universal plugin client application bridge for Magnet on macOS.
@@ -10,8 +11,6 @@ namespace Loupedeck.MagnetPlugin
     /// </summary>
     public class MagnetApplication : ClientApplication
     {
-        internal const String MagnetAppPath = "/Applications/Magnet.app";
-
         public MagnetApplication()
         {
         }
@@ -27,7 +26,7 @@ namespace Loupedeck.MagnetPlugin
                 return ClientApplicationStatus.NotInstalled;
             }
 
-            return Directory.Exists(MagnetAppPath)
+            return Directory.Exists(MagnetConstants.MagnetAppPath)
                 ? ClientApplicationStatus.Installed
                 : ClientApplicationStatus.NotInstalled;
         }

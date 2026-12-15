@@ -1,14 +1,14 @@
 namespace MagnetPlugin.Tests.Services
 {
     using System;
-    using Loupedeck;
+    using System.Buffers.Binary;
+    using System.Text;
     using Loupedeck.MagnetPlugin.Models;
     using Loupedeck.MagnetPlugin.Services;
+    using MagnetPlugin.Tests.TestSupport;
 
     public class MagnetPillRendererTests
     {
-        private static readonly Byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
-
         [Theory]
         [InlineData("Left", 0, 0, 12, 12, false, 24, 12, null)]
         [InlineData("Mini", 9, 9, 5, 3, false, 24, 12, null)]
@@ -26,46 +26,66 @@ namespace MagnetPlugin.Tests.Services
             String? specialType)
         {
             var axis = isVertical ? MagnetAxis.Vertical : MagnetAxis.Horizontal;
-            var cmd = MakeCommand(name, axis, specialType, new[] { new MagnetRect(x, y, w, h) }, gridW, gridH);
+            var cmd = MagnetTestFactory.CreateCommand(
+                Guid.NewGuid().ToString(),
+                name,
+                axis: axis,
+                specialType: specialType,
+                targetRects: [new MagnetRect(x, y, w, h)],
+                gridWidth: gridW,
+                gridHeight: gridH);
 
             var bytes = MagnetPillRenderer.RenderCommandGlyphPng(cmd, 58, 36);
 
-            Assert.True(bytes.Length > 64);
-            Assert.Equal(PngSignature, bytes[..8]);
+            AssertValidRgbaPng(bytes, expectedWidth: 58, expectedHeight: 36);
         }
 
         [Theory]
-        [InlineData("nextDisplay")]
-        [InlineData("previousDisplay")]
-        [InlineData("center")]
-        [InlineData("restore")]
-        [InlineData("stayOnTop")]
+        [InlineData(MagnetConstants.SpecialNextDisplay)]
+        [InlineData(MagnetConstants.SpecialPreviousDisplay)]
+        [InlineData(MagnetConstants.SpecialCenter)]
+        [InlineData(MagnetConstants.SpecialRestore)]
+        [InlineData(MagnetConstants.SpecialStayOnTop)]
         [InlineData(null)]
         public void RenderCommandGlyphPng_SpecialCommand_ProducesValidPng(String? specialType)
         {
-            var cmd = MakeCommand(specialType ?? "Unknown", MagnetAxis.Horizontal, specialType, Array.Empty<MagnetRect>(), 24, 12);
+            var cmd = MagnetTestFactory.CreateCommand(
+                Guid.NewGuid().ToString(),
+                specialType ?? "Unknown",
+                specialType: specialType,
+                targetRects: []);
 
             var bytes = MagnetPillRenderer.RenderCommandGlyphPng(cmd, 58, 36);
 
-            Assert.True(bytes.Length > 64);
-            Assert.Equal(PngSignature, bytes[..8]);
+            AssertValidRgbaPng(bytes, expectedWidth: 58, expectedHeight: 36);
         }
 
-        [Theory]
-        [InlineData("Halves")]
-        [InlineData("Quarters")]
-        [InlineData("Thirds")]
-        [InlineData("Two Thirds")]
-        [InlineData("Displays")]
-        [InlineData("Window")]
-        [InlineData("Vertical")]
-        [InlineData("Custom")]
-        public void RenderCategoryGlyphPng_AllGroups_ProducesValidPng(String groupName)
+        [Fact]
+        public void RenderCommandGlyphPng_DistinctLayouts_ProduceDistinctPngBytes()
         {
-            var bytes = MagnetPillRenderer.RenderCategoryGlyphPng(groupName, 58, 36);
+            var left = MagnetTestFactory.CreateCommand("left", "Left", targetRects: [new MagnetRect(0, 0, 12, 12)]);
+            var right = MagnetTestFactory.CreateCommand("right", "Right", targetRects: [new MagnetRect(12, 0, 12, 12)]);
+            var nextDisplay = MagnetTestFactory.CreateCommand("next", "Next Display", specialType: MagnetConstants.SpecialNextDisplay, targetRects: []);
 
-            Assert.True(bytes.Length > 64);
-            Assert.Equal(PngSignature, bytes[..8]);
+            var leftPng = MagnetPillRenderer.RenderCommandGlyphPng(left, 58, 36);
+            var rightPng = MagnetPillRenderer.RenderCommandGlyphPng(right, 58, 36);
+            var nextPng = MagnetPillRenderer.RenderCommandGlyphPng(nextDisplay, 58, 36);
+
+            Assert.NotEqual(leftPng, rightPng);
+            Assert.NotEqual(leftPng, nextPng);
+            Assert.NotEqual(rightPng, nextPng);
+        }
+
+        [Fact]
+        public void RenderCommandGlyphPng_OnBluePalette_ProducesValidAndDistinctPngFromDefault()
+        {
+            var left = MagnetTestFactory.CreateCommand("left", "Left", targetRects: [new MagnetRect(0, 0, 12, 12)]);
+
+            var defaultPng = MagnetPillRenderer.RenderCommandGlyphPng(left, 58, 36, MagnetPillPalette.Default);
+            var onBluePng = MagnetPillRenderer.RenderCommandGlyphPng(left, 58, 36, MagnetPillPalette.OnBlue);
+
+            AssertValidRgbaPng(onBluePng, expectedWidth: 58, expectedHeight: 36);
+            Assert.NotEqual(defaultPng, onBluePng);
         }
 
         [Theory]
@@ -73,32 +93,63 @@ namespace MagnetPlugin.Tests.Services
         [InlineData(58, 0)]
         [InlineData(4, 36)]
         [InlineData(600, 36)]
-        public void RenderCategoryGlyphPng_InvalidDimensions_ThrowsArgumentOutOfRange(Int32 width, Int32 height)
+        public void RenderCommandGlyphPng_InvalidDimensions_ThrowsArgumentOutOfRange(Int32 width, Int32 height)
         {
+            var cmd = MagnetTestFactory.CreateCommand("left", "Left");
             Assert.Throws<ArgumentOutOfRangeException>(() =>
-                MagnetPillRenderer.RenderCategoryGlyphPng("Halves", width, height));
+                MagnetPillRenderer.RenderCommandGlyphPng(cmd, width, height));
         }
 
-        private static MagnetCommand MakeCommand(
-            String name,
-            MagnetAxis axis,
-            String? specialType,
-            MagnetRect[] rects,
-            Double gridW,
-            Double gridH) =>
-            new(
-                Id: Guid.NewGuid().ToString(),
-                RawName: name,
-                DisplayName: name,
-                GroupName: "Halves",
-                Axis: axis,
-                Category: specialType == null ? "custom" : "special",
-                SpecialType: specialType,
-                Shortcut: new MagnetShortcut(123, 6144, VirtualKeyCode.ArrowLeft, ModifierKey.Control | ModifierKey.Option, "⌃⌥←"),
-                TargetRects: rects,
-                GridWidth: gridW,
-                GridHeight: gridH,
-                GroupOrder: 0,
-                OrderInGroup: 0);
+        private static void AssertValidRgbaPng(Byte[] bytes, Int32 expectedWidth, Int32 expectedHeight)
+        {
+            Assert.True(bytes.Length > 64);
+            Assert.True(bytes.AsSpan(0, 8).SequenceEqual(MagnetPillRenderer.PngHeaderSignature));
+
+            var offset = 8;
+            var sawIhdr = false;
+            var sawIdat = false;
+            var sawIend = false;
+
+            while (offset < bytes.Length)
+            {
+                Assert.True(offset + 12 <= bytes.Length, "Truncated PNG chunk header.");
+                var length = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(offset, 4));
+                Assert.True(length >= 0 && offset + 12 + length <= bytes.Length, "Invalid PNG chunk length.");
+
+                var typeSpan = bytes.AsSpan(offset + 4, 4);
+                var dataSpan = bytes.AsSpan(offset + 8, length);
+                var storedCrc = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(offset + 8 + length, 4));
+                var computedCrc = MagnetPillRenderer.ComputeCrc(typeSpan, dataSpan);
+                Assert.Equal(computedCrc, storedCrc);
+
+                var chunkType = Encoding.ASCII.GetString(typeSpan);
+                if (chunkType == "IHDR")
+                {
+                    Assert.Equal(13, length);
+                    Assert.Equal(expectedWidth, BinaryPrimitives.ReadInt32BigEndian(dataSpan[..4]));
+                    Assert.Equal(expectedHeight, BinaryPrimitives.ReadInt32BigEndian(dataSpan.Slice(4, 4)));
+                    Assert.Equal(8, dataSpan[8]); // 8-bit depth
+                    Assert.Equal(6, dataSpan[9]); // RGBA color type
+                    sawIhdr = true;
+                }
+                else if (chunkType == "IDAT")
+                {
+                    Assert.True(length > 0);
+                    sawIdat = true;
+                }
+                else if (chunkType == "IEND")
+                {
+                    Assert.Equal(0, length);
+                    sawIend = true;
+                }
+
+                offset += 12 + length;
+            }
+
+            Assert.Equal(bytes.Length, offset);
+            Assert.True(sawIhdr, "Missing IHDR chunk.");
+            Assert.True(sawIdat, "Missing IDAT chunk.");
+            Assert.True(sawIend, "Missing IEND chunk.");
+        }
     }
 }

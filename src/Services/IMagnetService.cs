@@ -1,6 +1,7 @@
 namespace Loupedeck.MagnetPlugin.Services
 {
     using System;
+    using System.Threading;
     using Loupedeck.MagnetPlugin.Models;
 
     internal interface IMagnetService : IDisposable
@@ -9,7 +10,9 @@ namespace Loupedeck.MagnetPlugin.Services
 
         event EventHandler<MagnetCatalog>? CatalogChanged;
 
-        Boolean Reload();
+        Boolean Reload(CancellationToken cancellationToken = default);
+
+        void ReloadAsync();
 
         Boolean TryGetCommand(String commandId, out MagnetCommand? command);
 

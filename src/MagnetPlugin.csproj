@@ -2,8 +2,6 @@
 
   <PropertyGroup>
     <RootNamespace>Loupedeck.MagnetPlugin</RootNamespace>
-    <ErrorReport>prompt</ErrorReport>
-    <WarningLevel>4</WarningLevel>
   </PropertyGroup>
 
   <ItemGroup>

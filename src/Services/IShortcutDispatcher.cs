@@ -17,12 +17,13 @@ namespace Loupedeck.MagnetPlugin.Services
 
         public PluginShortcutDispatcher(Plugin plugin)
         {
-            this._plugin = plugin ?? throw new ArgumentNullException(nameof(plugin));
+            ArgumentNullException.ThrowIfNull(plugin);
+            this._plugin = plugin;
         }
 
         public void SendKeyboardShortcut(VirtualKeyCode keyCode, ModifierKey modifierKey)
         {
-            if (this._plugin.ClientApplication == null)
+            if (this._plugin.ClientApplication is null)
             {
                 throw new InvalidOperationException("Plugin ClientApplication is not initialized; cannot send keyboard shortcut.");
             }

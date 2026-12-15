@@ -2,7 +2,9 @@ namespace Loupedeck.MagnetPlugin.Services
 {
     using System;
     using System.IO;
+    using System.Linq;
     using System.Threading;
+    using System.Threading.Tasks;
     using Loupedeck.MagnetPlugin.Helpers;
     using Loupedeck.MagnetPlugin.Models;
 
@@ -16,21 +18,26 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private readonly IMagnetSettingsLoader _loader;
         private readonly IShortcutDispatcher _dispatcher;
-        private readonly Object _syncRoot = new();
+        private readonly Lock _syncRoot = new();
+        private readonly Lock _reloadLock = new();
+        private readonly CancellationTokenSource _disposeCts = new();
         private readonly Boolean _watchSettings;
 
         private volatile MagnetCatalog _currentCatalog = MagnetCatalog.Empty;
+        private volatile Boolean _disposed;
         private FileSystemWatcher? _watcher;
         private Timer? _debounceTimer;
-        private Boolean _disposed;
 
         public MagnetService(
             IMagnetSettingsLoader loader,
             IShortcutDispatcher dispatcher,
             Boolean watchSettings = true)
         {
-            this._loader = loader ?? throw new ArgumentNullException(nameof(loader));
-            this._dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+            ArgumentNullException.ThrowIfNull(loader);
+            ArgumentNullException.ThrowIfNull(dispatcher);
+
+            this._loader = loader;
+            this._dispatcher = dispatcher;
             this._watchSettings = watchSettings;
         }
 
@@ -47,7 +54,7 @@ namespace Loupedeck.MagnetPlugin.Services
 
             lock (this._syncRoot)
             {
-                if (this._disposed || this._watcher != null)
+                if (this._disposed || this._watcher is not null)
                 {
                     return;
                 }
@@ -68,12 +75,12 @@ namespace Loupedeck.MagnetPlugin.Services
                     {
                         IncludeSubdirectories = false,
                         NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size,
-                        EnableRaisingEvents = true,
                     };
                     this._watcher.Changed += this.OnPreferenceFileEvent;
                     this._watcher.Created += this.OnPreferenceFileEvent;
                     this._watcher.Renamed += this.OnPreferenceFileRenamed;
                     this._watcher.Error += this.OnWatcherError;
+                    this._watcher.EnableRaisingEvents = true;
 
                     PluginLog.Info($"Watching Magnet preferences in '{dir}' for '{fileName}'.");
                 }
@@ -85,34 +92,76 @@ namespace Loupedeck.MagnetPlugin.Services
             }
         }
 
-        public Boolean Reload()
+        public Boolean Reload(CancellationToken cancellationToken = default)
+        {
+            if (this._disposed || cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            using var linkedCts = this.TryCreateLinkedReloadTokenSource(cancellationToken);
+            if (linkedCts is null)
+            {
+                return false;
+            }
+
+            var token = linkedCts.Token;
+
+            lock (this._reloadLock)
+            {
+                if (this._disposed || token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                var result = this._loader.Load(token);
+                if (this._disposed || token.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                if (!result.Success || result.Catalog is null)
+                {
+                    // Preserve the last known valid catalog rather than overwriting it with empty data.
+                    PluginLog.Warning($"Failed to load Magnet shortcuts from '{result.SourceDescription}': {result.ErrorMessage}");
+                    return false;
+                }
+
+                var catalog = result.Catalog;
+                this._currentCatalog = catalog;
+                MagnetIconRenderer.ClearGlyphCache();
+
+                PluginLog.Info(
+                    $"Loaded {catalog.Commands.Count} Magnet shortcut(s) across {catalog.Groups.Count} group(s) " +
+                    $"from '{catalog.SourceDescription}' " +
+                    $"(skipped {catalog.SkippedWithoutShortcutCount} without shortcut, {catalog.SkippedInvalidCount} invalid).");
+
+                PluginLog.Debug(() =>
+                    $"Groups: {String.Join(", ", catalog.Groups.Select(g => $"{MagnetConstants.GetAxisName(g.Axis)}/{g.Name}({g.Commands.Count})"))}");
+
+                this.RaiseCatalogChanged(catalog);
+                return true;
+            }
+        }
+
+        public void ReloadAsync()
         {
             if (this._disposed)
             {
-                return false;
+                return;
             }
 
-            var result = this._loader.Load();
-            if (!result.Success || result.Catalog == null)
+            _ = Task.Run(() =>
             {
-                // Preserve the last known valid catalog rather than overwriting it with empty data.
-                PluginLog.Warning($"Failed to load Magnet shortcuts from '{result.SourceDescription}': {result.ErrorMessage}");
-                return false;
-            }
-
-            var catalog = result.Catalog;
-            this._currentCatalog = catalog;
-
-            PluginLog.Info(
-                $"Loaded {catalog.Commands.Count} Magnet shortcut(s) across {catalog.Groups.Count} group(s) " +
-                $"from '{catalog.SourceDescription}' " +
-                $"(skipped {catalog.SkippedWithoutShortcutCount} without shortcut, {catalog.SkippedInvalidCount} invalid).");
-
-            PluginLog.Debug(
-                $"Groups: {String.Join(", ", System.Linq.Enumerable.Select(catalog.Groups, g => $"{g.Name}({g.Commands.Count})"))}");
-
-            this.RaiseCatalogChanged(catalog);
-            return true;
+                try
+                {
+                    this.Reload();
+                }
+                catch (Exception ex)
+                {
+                    PluginLog.Error(ex, "Unexpected error during asynchronous Magnet shortcut reload.");
+                }
+            });
         }
 
         public Boolean TryGetCommand(String commandId, out MagnetCommand? command)
@@ -143,7 +192,7 @@ namespace Loupedeck.MagnetPlugin.Services
             var shortcut = command.Shortcut;
             try
             {
-                PluginLog.Debug(
+                PluginLog.Debug(() =>
                     $"Executing Magnet command '{command.DisplayName}' ({command.Id}): " +
                     $"{shortcut.DisplayShortcut} -> {shortcut.ModifierKey}+{shortcut.VirtualKeyCode} " +
                     $"(carbon key={shortcut.CarbonKeyCode}, mods={shortcut.CarbonModifiers}).");
@@ -169,6 +218,30 @@ namespace Loupedeck.MagnetPlugin.Services
 
                 this._disposed = true;
                 this.DisposeWatcherLocked();
+
+                try
+                {
+                    this._disposeCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Already disposed.
+                }
+
+                this._disposeCts.Dispose();
+            }
+        }
+
+        private CancellationTokenSource? TryCreateLinkedReloadTokenSource(CancellationToken externalToken)
+        {
+            lock (this._syncRoot)
+            {
+                if (this._disposed)
+                {
+                    return null;
+                }
+
+                return CancellationTokenSource.CreateLinkedTokenSource(externalToken, this._disposeCts.Token);
             }
         }
 
@@ -203,7 +276,7 @@ namespace Loupedeck.MagnetPlugin.Services
         {
             lock (this._syncRoot)
             {
-                if (this._disposed || this._debounceTimer == null)
+                if (this._disposed || this._debounceTimer is null)
                 {
                     return;
                 }
@@ -214,14 +287,21 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private void OnDebounceElapsed(Object? state)
         {
-            PluginLog.Debug("Magnet preferences change detected; reloading shortcuts.");
-            this.Reload();
+            try
+            {
+                PluginLog.Debug("Magnet preferences change detected; reloading shortcuts.");
+                this.Reload();
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Error(ex, "Unhandled error during debounced Magnet shortcut reload.");
+            }
         }
 
         private void RaiseCatalogChanged(MagnetCatalog catalog)
         {
             var handlers = this.CatalogChanged;
-            if (handlers == null)
+            if (handlers is null)
             {
                 return;
             }
@@ -241,7 +321,7 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private void DisposeWatcherLocked()
         {
-            if (this._watcher != null)
+            if (this._watcher is not null)
             {
                 this._watcher.EnableRaisingEvents = false;
                 this._watcher.Changed -= this.OnPreferenceFileEvent;
@@ -252,7 +332,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 this._watcher = null;
             }
 
-            if (this._debounceTimer != null)
+            if (this._debounceTimer is not null)
             {
                 this._debounceTimer.Dispose();
                 this._debounceTimer = null;

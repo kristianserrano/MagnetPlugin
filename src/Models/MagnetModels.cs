@@ -9,6 +9,13 @@ namespace Loupedeck.MagnetPlugin.Models
         Vertical,
     }
 
+    internal enum MagnetParseStatus
+    {
+        Success,
+        MissingCommandKeys,
+        InvalidFormat,
+    }
+
     /// <summary>
     /// One rectangular segment of a Magnet target area in Magnet's grid coordinates
     /// (24x12 for horizontal displays, 12x24 for vertical displays).
@@ -24,30 +31,29 @@ namespace Loupedeck.MagnetPlugin.Models
 
     internal sealed record MagnetCommand(
         String Id,
-        String RawName,
         String DisplayName,
         String GroupName,
         MagnetAxis Axis,
-        String Category,
         String? SpecialType,
         MagnetShortcut Shortcut,
         IReadOnlyList<MagnetRect> TargetRects,
         Double GridWidth,
-        Double GridHeight,
-        Int32 GroupOrder,
-        Int32 OrderInGroup);
+        Double GridHeight)
+    {
+        public String PickerGroupName => MagnetConstants.FormatPickerGroupName(this.Axis, this.GroupName);
+    }
 
     internal sealed record MagnetGroup(
+        MagnetAxis Axis,
         String Name,
-        Int32 Order,
         IReadOnlyList<MagnetCommand> Commands);
 
     internal sealed class MagnetCatalog
     {
         public static MagnetCatalog Empty { get; } = new(
-            Array.Empty<MagnetCommand>(),
-            Array.Empty<MagnetGroup>(),
-            sourceDescription: "none",
+            [],
+            [],
+            sourceDescription: MagnetConstants.EmptySourceDescription,
             skippedWithoutShortcutCount: 0,
             skippedInvalidCount: 0);
 
@@ -58,8 +64,11 @@ namespace Loupedeck.MagnetPlugin.Models
             Int32 skippedWithoutShortcutCount,
             Int32 skippedInvalidCount)
         {
-            this.Commands = commands ?? throw new ArgumentNullException(nameof(commands));
-            this.Groups = groups ?? throw new ArgumentNullException(nameof(groups));
+            ArgumentNullException.ThrowIfNull(commands);
+            ArgumentNullException.ThrowIfNull(groups);
+
+            this.Commands = commands;
+            this.Groups = groups;
             this.SourceDescription = sourceDescription ?? String.Empty;
             this.SkippedWithoutShortcutCount = skippedWithoutShortcutCount;
             this.SkippedInvalidCount = skippedInvalidCount;
@@ -72,22 +81,46 @@ namespace Loupedeck.MagnetPlugin.Models
 
             this.ById = byId;
 
-            var byGroup = new Dictionary<String, MagnetGroup>(groups.Count, StringComparer.Ordinal);
+            var activeAxes = new List<MagnetAxis>(2);
+            var groupsByAxis = new Dictionary<MagnetAxis, List<MagnetGroup>>(2);
+            var byAxisAndGroup = new Dictionary<(MagnetAxis Axis, String Name), MagnetGroup>(groups.Count);
+
             foreach (var group in groups)
             {
-                byGroup[group.Name] = group;
+                if (group.Commands.Count == 0)
+                {
+                    continue;
+                }
+
+                if (!groupsByAxis.TryGetValue(group.Axis, out var axisList))
+                {
+                    axisList = [];
+                    groupsByAxis[group.Axis] = axisList;
+                    activeAxes.Add(group.Axis);
+                }
+
+                axisList.Add(group);
+                byAxisAndGroup[(group.Axis, group.Name)] = group;
             }
 
-            this.ByGroupName = byGroup;
+            this.ActiveAxes = activeAxes;
+            this.GroupsByAxis = groupsByAxis.ToDictionary(
+                kv => kv.Key,
+                kv => (IReadOnlyList<MagnetGroup>)kv.Value);
+            this.ByAxisAndGroup = byAxisAndGroup;
         }
 
         public IReadOnlyList<MagnetCommand> Commands { get; }
 
         public IReadOnlyList<MagnetGroup> Groups { get; }
 
-        public IReadOnlyDictionary<String, MagnetCommand> ById { get; }
+        public IReadOnlyList<MagnetAxis> ActiveAxes { get; }
 
-        public IReadOnlyDictionary<String, MagnetGroup> ByGroupName { get; }
+        public IReadOnlyDictionary<MagnetAxis, IReadOnlyList<MagnetGroup>> GroupsByAxis { get; }
+
+        public IReadOnlyDictionary<(MagnetAxis Axis, String Name), MagnetGroup> ByAxisAndGroup { get; }
+
+        public IReadOnlyDictionary<String, MagnetCommand> ById { get; }
 
         public String SourceDescription { get; }
 
@@ -100,5 +133,15 @@ namespace Loupedeck.MagnetPlugin.Models
         Boolean Success,
         MagnetCatalog? Catalog,
         String SourceDescription,
-        String? ErrorMessage);
+        String? ErrorMessage)
+    {
+        public static MagnetLoadResult Ok(MagnetCatalog catalog, String sourceDescription)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            return new MagnetLoadResult(true, catalog, sourceDescription, null);
+        }
+
+        public static MagnetLoadResult Fail(String sourceDescription, String errorMessage) =>
+            new(false, null, sourceDescription, errorMessage);
+    }
 }

@@ -5,49 +5,66 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
     using Loupedeck.MagnetPlugin.Models;
 
     /// <summary>
-    /// Pure navigation state machine for <see cref="MagnetFolder"/>: manages the root category list,
-    /// per-category subpages, idle reset, and action-parameter routing.
+    /// Describes the side effects that <see cref="MagnetFolder"/> should perform outside its lock
+    /// after <see cref="MagnetFolderNavigator.HandleCommand"/> finishes a pure state transition.
+    /// </summary>
+    internal readonly record struct FolderCommandEffect(
+        Boolean LayoutChanged,
+        String? CommandIdToExecute = null,
+        Boolean ShouldReload = false)
+    {
+        public static FolderCommandEffect None => default;
+    }
+
+    /// <summary>
+    /// Pure 3-level navigation state machine for <see cref="MagnetFolder"/>:
+    /// Root (non-empty axes: Horizontal / Vertical) -> Axis (non-empty numbered groups: Group 1, Group 2, …) -> Commands.
     /// </summary>
     internal sealed class MagnetFolderNavigator
     {
         public const String ActionUp = "nav_up";
         public const String ActionRefresh = "nav_refresh";
         public const String ActionTitlePrefix = "nav_title_";
+        public const String ActionAxisPrefix = "nav_axis_";
         public const String ActionGroupPrefix = "nav_group_";
         public const String ActionCommandPrefix = "cmd_";
 
         public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(30);
 
-        private readonly Func<DateTime> _utcNow;
+        private readonly TimeProvider _timeProvider;
         private readonly TimeSpan _idleTimeout;
+        private DateTimeOffset _lastNavigationUtc = DateTimeOffset.MinValue;
 
-        public MagnetFolderNavigator(Func<DateTime>? utcNow = null, TimeSpan? idleTimeout = null)
+        public MagnetFolderNavigator(TimeProvider? timeProvider = null, TimeSpan? idleTimeout = null)
         {
-            this._utcNow = utcNow ?? (() => DateTime.UtcNow);
+            this._timeProvider = timeProvider ?? TimeProvider.System;
             this._idleTimeout = idleTimeout ?? DefaultIdleTimeout;
         }
 
+        public MagnetAxis? CurrentAxis { get; private set; }
+
         public String? CurrentGroupName { get; private set; }
 
-        public Boolean IsAtRoot => this.CurrentGroupName == null;
-
-        public DateTime LastNavigationUtc { get; private set; } = DateTime.MinValue;
+        public Boolean IsAtRoot => this.CurrentAxis is null && this.CurrentGroupName is null;
 
         public void ResetToRoot()
         {
+            this.CurrentAxis = null;
             this.CurrentGroupName = null;
-            this.LastNavigationUtc = this._utcNow();
+            this._lastNavigationUtc = this._timeProvider.GetUtcNow();
         }
 
         public Boolean ResetIfIdle()
         {
-            if (this.CurrentGroupName == null)
+            if (this.IsAtRoot)
             {
                 return false;
             }
 
-            if (this.LastNavigationUtc != DateTime.MinValue && (this._utcNow() - this.LastNavigationUtc) > this._idleTimeout)
+            if (this._lastNavigationUtc != DateTimeOffset.MinValue
+                && (this._timeProvider.GetUtcNow() - this._lastNavigationUtc) > this._idleTimeout)
             {
+                this.CurrentAxis = null;
                 this.CurrentGroupName = null;
                 return true;
             }
@@ -61,9 +78,10 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
 
             this.ResetIfIdle();
 
-            if (this.CurrentGroupName != null)
+            // Level 3: Commands inside an axis group.
+            if (this.CurrentAxis is { } axis && this.CurrentGroupName is not null)
             {
-                if (catalog.ByGroupName.TryGetValue(this.CurrentGroupName, out var group) && group.Commands.Count > 0)
+                if (catalog.ByAxisAndGroup.TryGetValue((axis, this.CurrentGroupName), out var group) && group.Commands.Count > 0)
                 {
                     var subpage = new List<String>(group.Commands.Count + 2)
                     {
@@ -79,23 +97,47 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
                     return subpage;
                 }
 
-                // Category vanished after a settings reload; fall back cleanly to the root list.
+                // Group vanished after a settings reload; fall back cleanly to the axis page (or root below).
                 this.CurrentGroupName = null;
             }
 
-            if (catalog.Groups.Count == 0)
+            // Level 2: Non-empty numbered groups inside the selected axis.
+            if (this.CurrentAxis is { } selectedAxis)
             {
-                return new[]
+                if (catalog.GroupsByAxis.TryGetValue(selectedAxis, out var axisGroups) && axisGroups.Count > 0)
                 {
-                    ActionTitlePrefix + "No Shortcuts",
-                    ActionRefresh,
-                };
+                    var axisPage = new List<String>(axisGroups.Count + 2)
+                    {
+                        ActionUp,
+                        ActionTitlePrefix + MagnetConstants.GetAxisName(selectedAxis),
+                    };
+
+                    foreach (var group in axisGroups)
+                    {
+                        axisPage.Add(ActionGroupPrefix + group.Name);
+                    }
+
+                    return axisPage;
+                }
+
+                // Axis has no enabled commands after reload; fall back to root.
+                this.CurrentAxis = null;
             }
 
-            var root = new List<String>(catalog.Groups.Count + 1);
-            foreach (var group in catalog.Groups)
+            // Level 1: Root page showing only axes that have at least one enabled shortcut.
+            if (catalog.ActiveAxes.Count == 0)
             {
-                root.Add(ActionGroupPrefix + group.Name);
+                return
+                [
+                    ActionTitlePrefix + MagnetConstants.LabelNoShortcuts,
+                    ActionRefresh,
+                ];
+            }
+
+            var root = new List<String>(catalog.ActiveAxes.Count + 1);
+            foreach (var activeAxis in catalog.ActiveAxes)
+            {
+                root.Add(ActionAxisPrefix + MagnetConstants.GetAxisName(activeAxis));
             }
 
             root.Add(ActionRefresh);
@@ -103,67 +145,93 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
         }
 
         /// <summary>
-        /// Processes a folder action press. Returns <see langword="true"/> when the folder's
-        /// visible action list changed and the host must refresh the page.
+        /// Processes a folder action press as a pure state transition and returns the side effects
+        /// (layout refresh, shortcut execution, or async reload) for the caller to run outside locks.
         /// </summary>
-        public Boolean HandleCommand(
-            String actionParameter,
-            MagnetCatalog catalog,
-            Func<String, Boolean> executeCommand,
-            Func<Boolean> reload)
+        public FolderCommandEffect HandleCommand(String actionParameter, MagnetCatalog catalog)
         {
             ArgumentNullException.ThrowIfNull(catalog);
-            ArgumentNullException.ThrowIfNull(executeCommand);
-            ArgumentNullException.ThrowIfNull(reload);
 
             if (String.IsNullOrEmpty(actionParameter))
             {
-                return false;
+                return FolderCommandEffect.None;
             }
-
-            this.LastNavigationUtc = this._utcNow();
 
             if (String.Equals(actionParameter, ActionUp, StringComparison.Ordinal))
             {
-                if (this.CurrentGroupName != null)
+                this._lastNavigationUtc = this._timeProvider.GetUtcNow();
+                if (this.CurrentGroupName is not null)
                 {
                     this.CurrentGroupName = null;
-                    return true;
+                    return new FolderCommandEffect(LayoutChanged: true);
                 }
 
-                return false;
+                if (this.CurrentAxis is not null)
+                {
+                    this.CurrentAxis = null;
+                    return new FolderCommandEffect(LayoutChanged: true);
+                }
+
+                return FolderCommandEffect.None;
             }
 
-            if (actionParameter.StartsWith(ActionTitlePrefix, StringComparison.Ordinal))
+            if (TryParseTitleParameter(actionParameter, out _))
             {
-                return false; // Display-only page header.
+                this._lastNavigationUtc = this._timeProvider.GetUtcNow();
+                return FolderCommandEffect.None; // Display-only page header.
             }
 
             if (String.Equals(actionParameter, ActionRefresh, StringComparison.Ordinal))
             {
-                reload();
+                this._lastNavigationUtc = this._timeProvider.GetUtcNow();
+                return new FolderCommandEffect(LayoutChanged: false, ShouldReload: true);
+            }
+
+            if (TryParseAxisParameter(actionParameter, out var targetAxis))
+            {
+                this._lastNavigationUtc = this._timeProvider.GetUtcNow();
+                if (catalog.GroupsByAxis.TryGetValue(targetAxis, out var axisGroups) && axisGroups.Count > 0)
+                {
+                    this.CurrentAxis = targetAxis;
+                    this.CurrentGroupName = null;
+                    return new FolderCommandEffect(LayoutChanged: true);
+                }
+
+                return FolderCommandEffect.None;
+            }
+
+            if (TryParseGroupParameter(actionParameter, out var groupName))
+            {
+                this._lastNavigationUtc = this._timeProvider.GetUtcNow();
+                if (this.CurrentAxis is { } axis
+                    && catalog.ByAxisAndGroup.TryGetValue((axis, groupName), out var group)
+                    && group.Commands.Count > 0)
+                {
+                    this.CurrentGroupName = groupName;
+                    return new FolderCommandEffect(LayoutChanged: true);
+                }
+
+                return FolderCommandEffect.None;
+            }
+
+            if (TryParseCommandParameter(actionParameter, out var commandId))
+            {
+                this._lastNavigationUtc = this._timeProvider.GetUtcNow();
+                return new FolderCommandEffect(LayoutChanged: false, CommandIdToExecute: commandId);
+            }
+
+            return FolderCommandEffect.None;
+        }
+
+        public static Boolean TryParseAxisParameter(String actionParameter, out MagnetAxis axis)
+        {
+            if (TryStripPrefix(actionParameter, ActionAxisPrefix, out var axisName)
+                && MagnetConstants.TryParseAxisName(axisName, out axis))
+            {
                 return true;
             }
 
-            if (actionParameter.StartsWith(ActionGroupPrefix, StringComparison.Ordinal))
-            {
-                var groupName = actionParameter.Substring(ActionGroupPrefix.Length);
-                if (catalog.ByGroupName.ContainsKey(groupName))
-                {
-                    this.CurrentGroupName = groupName;
-                    return true;
-                }
-
-                return false;
-            }
-
-            if (actionParameter.StartsWith(ActionCommandPrefix, StringComparison.Ordinal))
-            {
-                var commandId = actionParameter.Substring(ActionCommandPrefix.Length);
-                executeCommand(commandId);
-                return false;
-            }
-
+            axis = MagnetAxis.Horizontal;
             return false;
         }
 
@@ -176,11 +244,13 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
         public static Boolean TryParseCommandParameter(String actionParameter, out String commandId) =>
             TryStripPrefix(actionParameter, ActionCommandPrefix, out commandId);
 
-        private static Boolean TryStripPrefix(String actionParameter, String prefix, out String value)
+        private static Boolean TryStripPrefix(String? actionParameter, String prefix, out String value)
         {
-            if (actionParameter.StartsWith(prefix, StringComparison.Ordinal) && actionParameter.Length > prefix.Length)
+            if (actionParameter is not null
+                && actionParameter.StartsWith(prefix, StringComparison.Ordinal)
+                && actionParameter.Length > prefix.Length)
             {
-                value = actionParameter.Substring(prefix.Length);
+                value = actionParameter[prefix.Length..];
                 return true;
             }
 

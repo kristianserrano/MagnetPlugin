@@ -3,37 +3,43 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
     using System;
     using System.Collections.Generic;
     using System.Linq;
+    using System.Threading;
     using System.Threading.Tasks;
     using Loupedeck.MagnetPlugin.Helpers;
     using Loupedeck.MagnetPlugin.Models;
     using Loupedeck.MagnetPlugin.Services;
 
     /// <summary>
-    /// Dynamic folder exposing Magnet's categories on the root page (Halves, Quarters, Thirds,
-    /// Two Thirds, Displays, Window, Custom, Vertical) and opening each category's commands as a
-    /// subpage with Back/Up navigation and procedural layout icons.
+    /// Dynamic folder exposing Magnet's active axes (Horizontal / Vertical) on the root page,
+    /// non-empty divider-separated numbered groups (Group 1, Group 2, …) inside each axis with
+    /// plain text labels, and each group's commands with procedural layout icons.
     /// </summary>
     public class MagnetFolder : PluginDynamicFolder
     {
         private const Int32 ActivateRefreshDelayMs = 250;
 
-        private readonly Object _syncRoot = new();
+        private readonly Lock _syncRoot = new();
         private readonly MagnetFolderNavigator _navigator = new();
         private IMagnetService? _magnetService;
+        private Int64 _activateGeneration;
         private Boolean _isActive;
 
         public MagnetFolder()
         {
-            this.DisplayName = "Magnet";
-            this.GroupName = "Magnet";
+            this.DisplayName = MagnetConstants.PluginDisplayName;
+            this.GroupName = MagnetConstants.PluginGroupName;
         }
 
         public override Boolean Load()
         {
             this._magnetService = ServiceLocator.TryGetMagnetService();
-            if (this._magnetService != null)
+            if (this._magnetService is not null)
             {
                 this._magnetService.CatalogChanged += this.OnCatalogChanged;
+            }
+            else
+            {
+                PluginLog.Warning("MagnetFolder.Load: IMagnetService is not registered yet.");
             }
 
             return base.Load();
@@ -41,7 +47,13 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
 
         public override Boolean Unload()
         {
-            if (this._magnetService != null)
+            lock (this._syncRoot)
+            {
+                this._isActive = false;
+                this._activateGeneration++;
+            }
+
+            if (this._magnetService is not null)
             {
                 this._magnetService.CatalogChanged -= this.OnCatalogChanged;
                 this._magnetService = null;
@@ -52,10 +64,12 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
 
         public override Boolean Activate()
         {
+            Int64 generation;
             lock (this._syncRoot)
             {
                 this._isActive = true;
                 this._navigator.ResetToRoot();
+                generation = ++this._activateGeneration;
             }
 
             var result = base.Activate();
@@ -63,19 +77,7 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
             // Re-emit page action names right after Activate (and once more after a short delay)
             // so the host never displays a stale subpage from a previous open.
             this.ButtonActionNamesChanged();
-            _ = Task.Delay(ActivateRefreshDelayMs).ContinueWith(_ =>
-            {
-                Boolean shouldRefresh;
-                lock (this._syncRoot)
-                {
-                    shouldRefresh = this._isActive && this._navigator.IsAtRoot;
-                }
-
-                if (shouldRefresh)
-                {
-                    this.ButtonActionNamesChanged();
-                }
-            });
+            this.SchedulePostActivateRefresh(generation);
 
             return result;
         }
@@ -85,6 +87,7 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
             lock (this._syncRoot)
             {
                 this._isActive = false;
+                this._activateGeneration++;
                 this._navigator.ResetToRoot();
             }
 
@@ -111,24 +114,31 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
 
         public override void RunCommand(String actionParameter)
         {
-            var service = this._magnetService ?? ServiceLocator.TryGetMagnetService();
-            if (service == null)
+            var service = this.GetService();
+            if (service is null)
             {
                 PluginLog.Warning($"MagnetFolder.RunCommand('{actionParameter}'): MagnetService unavailable.");
                 return;
             }
 
-            Boolean layoutChanged;
+            FolderCommandEffect effect;
             lock (this._syncRoot)
             {
-                layoutChanged = this._navigator.HandleCommand(
-                    actionParameter,
-                    service.CurrentCatalog,
-                    service.TryExecuteCommand,
-                    service.Reload);
+                effect = this._navigator.HandleCommand(actionParameter, service.CurrentCatalog);
             }
 
-            if (layoutChanged)
+            // Execute side effects outside the navigation lock so host callbacks and reloads cannot block or deadlock.
+            if (effect.ShouldReload)
+            {
+                service.ReloadAsync();
+            }
+
+            if (effect.CommandIdToExecute is not null)
+            {
+                service.TryExecuteCommand(effect.CommandIdToExecute);
+            }
+
+            if (effect.LayoutChanged)
             {
                 this.ButtonActionNamesChanged();
             }
@@ -140,42 +150,70 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
         {
             if (String.Equals(actionParameter, MagnetFolderNavigator.ActionUp, StringComparison.Ordinal))
             {
-                return MagnetIconRenderer.RenderUpIcon(imageSize);
+                return MagnetIconRenderer.RenderUpIcon(imageSize, MagnetIconSurface.FolderBlue);
             }
 
             if (String.Equals(actionParameter, MagnetFolderNavigator.ActionRefresh, StringComparison.Ordinal))
             {
-                return MagnetIconRenderer.RenderRefreshIcon(imageSize);
+                return MagnetIconRenderer.RenderRefreshIcon(imageSize, MagnetIconSurface.FolderBlue);
             }
 
             if (MagnetFolderNavigator.TryParseTitleParameter(actionParameter, out var title))
             {
-                return MagnetIconRenderer.RenderHeaderIcon(title, imageSize);
+                return MagnetIconRenderer.RenderTextIcon(title, imageSize, MagnetIconSurface.FolderBlue);
+            }
+
+            if (MagnetFolderNavigator.TryParseAxisParameter(actionParameter, out var axis))
+            {
+                return MagnetIconRenderer.RenderTextIcon(MagnetConstants.GetAxisName(axis), imageSize, MagnetIconSurface.FolderBlue);
             }
 
             if (MagnetFolderNavigator.TryParseGroupParameter(actionParameter, out var groupName))
             {
-                return MagnetIconRenderer.RenderCategoryIcon(groupName, imageSize);
+                return MagnetIconRenderer.RenderTextIcon(groupName, imageSize, MagnetIconSurface.FolderBlue);
             }
 
             if (MagnetFolderNavigator.TryParseCommandParameter(actionParameter, out var commandId)
                 && this.GetCurrentCatalog().ById.TryGetValue(commandId, out var command))
             {
-                return MagnetIconRenderer.RenderCommandIcon(command, imageSize);
+                return MagnetIconRenderer.RenderCommandIcon(command, imageSize, MagnetIconSurface.FolderBlue);
             }
 
-            return MagnetIconRenderer.RenderMissingIcon(imageSize);
+            return MagnetIconRenderer.RenderMissingIcon(imageSize, MagnetIconSurface.FolderBlue);
         }
 
-        private MagnetCatalog GetCurrentCatalog()
-        {
-            var service = this._magnetService ?? ServiceLocator.TryGetMagnetService();
-            return service?.CurrentCatalog ?? MagnetCatalog.Empty;
-        }
+        private IMagnetService? GetService() => this._magnetService ?? ServiceLocator.TryGetMagnetService();
 
-        private void OnCatalogChanged(Object? sender, MagnetCatalog catalog)
+        private MagnetCatalog GetCurrentCatalog() => this.GetService()?.CurrentCatalog ?? MagnetCatalog.Empty;
+
+        private void OnCatalogChanged(Object? sender, MagnetCatalog catalog) => this.ButtonActionNamesChanged();
+
+        private void SchedulePostActivateRefresh(Int64 expectedGeneration)
         {
-            this.ButtonActionNamesChanged();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(ActivateRefreshDelayMs).ConfigureAwait(false);
+
+                Boolean shouldRefresh;
+                lock (this._syncRoot)
+                {
+                    shouldRefresh = this._isActive
+                        && this._activateGeneration == expectedGeneration
+                        && this._navigator.IsAtRoot;
+                }
+
+                if (shouldRefresh)
+                {
+                    try
+                    {
+                        this.ButtonActionNamesChanged();
+                    }
+                    catch (Exception ex)
+                    {
+                        PluginLog.Warning(ex, "MagnetFolder post-activate refresh failed.");
+                    }
+                }
+            });
         }
     }
 }

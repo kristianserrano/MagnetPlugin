@@ -1,6 +1,7 @@
 namespace Loupedeck.MagnetPlugin.Services
 {
     using System;
+    using System.Collections.Frozen;
     using System.Collections.Generic;
     using System.Text;
 
@@ -17,7 +18,13 @@ namespace Loupedeck.MagnetPlugin.Services
         public const Int32 CarbonOptionKey = 1 << 11;  // 2048
         public const Int32 CarbonControlKey = 1 << 12; // 4096
 
-        private static readonly IReadOnlyDictionary<Int32, (VirtualKeyCode KeyCode, String Label)> KeyTable =
+        private const Char ControlGlyph = '⌃';
+        private const Char OptionGlyph = '⌥';
+        private const Char ShiftGlyph = '⇧';
+        private const Char CommandGlyph = '⌘';
+        private const Char CapsLockGlyph = '⇪';
+
+        private static readonly FrozenDictionary<Int32, (VirtualKeyCode KeyCode, String Label)> KeyTable =
             new Dictionary<Int32, (VirtualKeyCode, String)>
             {
                 // ANSI letters
@@ -130,7 +137,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 [79] = (VirtualKeyCode.F18, "F18"),
                 [80] = (VirtualKeyCode.F19, "F19"),
                 [90] = (VirtualKeyCode.F20, "F20"),
-            };
+            }.ToFrozenDictionary();
 
         public static Boolean TryMap(
             Int32 carbonKeyCode,
@@ -189,22 +196,27 @@ namespace Loupedeck.MagnetPlugin.Services
             var sb = new StringBuilder(8);
             if ((carbonModifiers & CarbonControlKey) != 0)
             {
-                sb.Append('⌃');
+                sb.Append(ControlGlyph);
             }
 
             if ((carbonModifiers & CarbonOptionKey) != 0)
             {
-                sb.Append('⌥');
+                sb.Append(OptionGlyph);
             }
 
             if ((carbonModifiers & CarbonShiftKey) != 0)
             {
-                sb.Append('⇧');
+                sb.Append(ShiftGlyph);
             }
 
             if ((carbonModifiers & CarbonCmdKey) != 0)
             {
-                sb.Append('⌘');
+                sb.Append(CommandGlyph);
+            }
+
+            if ((carbonModifiers & CarbonAlphaLock) != 0)
+            {
+                sb.Append(CapsLockGlyph);
             }
 
             sb.Append(keyLabel);
