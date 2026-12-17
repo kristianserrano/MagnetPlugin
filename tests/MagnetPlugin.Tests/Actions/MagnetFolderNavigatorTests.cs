@@ -1,14 +1,16 @@
 namespace MagnetPlugin.Tests.Actions
 {
     using System;
+    using Loupedeck;
     using Loupedeck.MagnetPlugin.Actions.Folders;
     using Loupedeck.MagnetPlugin.Models;
+    using Loupedeck.MagnetPlugin.Services;
     using MagnetPlugin.Tests.TestSupport;
 
     public class MagnetFolderNavigatorTests
     {
         [Fact]
-        public void GetActionParameters_AtRootWithBothAxes_ListsHorizontalVerticalThenRefresh()
+        public void GetActionParameters_AtRootWithBothAxes_ListsHorizontalVerticalManageThenRefresh()
         {
             var catalog = MagnetTestFactory.CreateDualAxisCatalog();
             var nav = new MagnetFolderNavigator();
@@ -19,6 +21,7 @@ namespace MagnetPlugin.Tests.Actions
                 [
                     MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisHorizontal,
                     MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisVertical,
+                    MagnetFolderNavigator.ActionManage,
                     MagnetFolderNavigator.ActionRefresh,
                 ],
                 actions);
@@ -30,8 +33,8 @@ namespace MagnetPlugin.Tests.Actions
             var catalog = MagnetTestFactory.CreateSingleCommandCatalog(
                 "h-left",
                 "Left",
-                Loupedeck.VirtualKeyCode.ArrowLeft,
-                Loupedeck.ModifierKey.Control);
+                VirtualKeyCode.ArrowLeft,
+                ModifierKey.Control);
             var nav = new MagnetFolderNavigator();
 
             var actions = nav.GetActionParameters(catalog);
@@ -39,13 +42,14 @@ namespace MagnetPlugin.Tests.Actions
             Assert.Equal(
                 [
                     MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisHorizontal,
+                    MagnetFolderNavigator.ActionManage,
                     MagnetFolderNavigator.ActionRefresh,
                 ],
                 actions);
         }
 
         [Fact]
-        public void GetActionParameters_EmptyCatalog_ShowsNoShortcutsHeaderAndRefresh()
+        public void GetActionParameters_EmptyCatalog_ShowsNoShortcutsHeaderManageAndRefresh()
         {
             var nav = new MagnetFolderNavigator();
 
@@ -54,6 +58,7 @@ namespace MagnetPlugin.Tests.Actions
             Assert.Equal(
                 [
                     MagnetFolderNavigator.ActionTitlePrefix + MagnetConstants.LabelNoShortcuts,
+                    MagnetFolderNavigator.ActionManage,
                     MagnetFolderNavigator.ActionRefresh,
                 ],
                 actions);
@@ -72,24 +77,24 @@ namespace MagnetPlugin.Tests.Actions
 
             Assert.True(axisEffect.LayoutChanged);
             Assert.Equal(MagnetAxis.Horizontal, nav.CurrentAxis);
-            Assert.Null(nav.CurrentGroupName);
+            Assert.Null(nav.CurrentGroupId);
             Assert.Equal(
                 [
                     MagnetFolderNavigator.ActionUp,
                     MagnetFolderNavigator.ActionTitlePrefix + MagnetConstants.AxisHorizontal,
-                    MagnetFolderNavigator.ActionGroupPrefix + "Group 1",
-                    MagnetFolderNavigator.ActionGroupPrefix + "Group 2",
+                    MagnetFolderNavigator.ActionGroupPrefix + "g_h_1",
+                    MagnetFolderNavigator.ActionGroupPrefix + "g_h_2",
                 ],
                 nav.GetActionParameters(catalog));
 
-            // Level 2 -> Level 3 (Group 1)
+            // Level 2 -> Level 3 (Group 1 by ID)
             var groupEffect = nav.HandleCommand(
-                MagnetFolderNavigator.ActionGroupPrefix + "Group 1",
+                MagnetFolderNavigator.ActionGroupPrefix + "g_h_1",
                 catalog);
 
             Assert.True(groupEffect.LayoutChanged);
             Assert.Equal(MagnetAxis.Horizontal, nav.CurrentAxis);
-            Assert.Equal("Group 1", nav.CurrentGroupName);
+            Assert.Equal("g_h_1", nav.CurrentGroupId);
             Assert.Equal(
                 [
                     MagnetFolderNavigator.ActionUp,
@@ -103,7 +108,7 @@ namespace MagnetPlugin.Tests.Actions
             var cmdEffect = nav.HandleCommand(MagnetFolderNavigator.ActionCommandPrefix + "h-left", catalog);
             Assert.False(cmdEffect.LayoutChanged);
             Assert.Equal("h-left", cmdEffect.CommandIdToExecute);
-            Assert.Equal("Group 1", nav.CurrentGroupName);
+            Assert.Equal("g_h_1", nav.CurrentGroupId);
 
             // Tap display-only title header (no-op)
             Assert.Equal(
@@ -114,7 +119,7 @@ namespace MagnetPlugin.Tests.Actions
             var backToAxis = nav.HandleCommand(MagnetFolderNavigator.ActionUp, catalog);
             Assert.True(backToAxis.LayoutChanged);
             Assert.Equal(MagnetAxis.Horizontal, nav.CurrentAxis);
-            Assert.Null(nav.CurrentGroupName);
+            Assert.Null(nav.CurrentGroupId);
 
             // Level 2 -> Level 1 (Back to Root)
             var backToRoot = nav.HandleCommand(MagnetFolderNavigator.ActionUp, catalog);
@@ -123,16 +128,77 @@ namespace MagnetPlugin.Tests.Actions
         }
 
         [Fact]
-        public void HandleCommand_Refresh_RequestsAsyncReloadWithoutImmediateLayoutChange()
+        public void GetActionParameters_WhenOpenGroupRenamed_KeepsOpenByIdAndUpdatesTitle()
+        {
+            var raw = MagnetTestFactory.CreateDualAxisRawCatalog();
+            var initialLayout = MagnetLayoutResolver.CreateSeedLayout(raw);
+            var initialCatalog = MagnetLayoutResolver.Resolve(raw, initialLayout);
+
+            var nav = new MagnetFolderNavigator();
+            nav.HandleCommand(MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisHorizontal, initialCatalog);
+            nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "g_h_1", initialCatalog);
+
+            var renamedLayout = new MagnetLayout(
+                MagnetConstants.LayoutSchemaVersion,
+                new MagnetAxisLayout(
+                    [
+                        new MagnetGroupDefinition("g_h_1", "Halves", ["h-left", "h-right"]),
+                        new MagnetGroupDefinition("g_h_2", "Group 2", ["h-top-left"]),
+                    ],
+                    [],
+                    []),
+                initialLayout.Vertical);
+            var renamedCatalog = MagnetLayoutResolver.Resolve(raw, renamedLayout);
+
+            var actions = nav.GetActionParameters(renamedCatalog);
+
+            Assert.Equal("g_h_1", nav.CurrentGroupId);
+            Assert.Equal(MagnetFolderNavigator.ActionTitlePrefix + "Halves", actions[1]);
+        }
+
+        [Fact]
+        public void GetActionParameters_AxisWithGroupsAndUngroupedCommands_ListsGroupsThenUngrouped()
+        {
+            var raw = MagnetTestFactory.CreateDualAxisRawCatalog();
+            var layout = new MagnetLayout(
+                MagnetConstants.LayoutSchemaVersion,
+                new MagnetAxisLayout(
+                    [new MagnetGroupDefinition("g_h_1", "Halves", ["h-left"])],
+                    ["h-top-left", "h-right"],
+                    []),
+                MagnetAxisLayout.Empty);
+            var catalog = MagnetLayoutResolver.Resolve(raw, layout);
+
+            var nav = new MagnetFolderNavigator();
+            nav.HandleCommand(MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisHorizontal, catalog);
+
+            Assert.Equal(
+                [
+                    MagnetFolderNavigator.ActionUp,
+                    MagnetFolderNavigator.ActionTitlePrefix + MagnetConstants.AxisHorizontal,
+                    MagnetFolderNavigator.ActionGroupPrefix + "g_h_1",
+                    MagnetFolderNavigator.ActionCommandPrefix + "h-top-left",
+                    MagnetFolderNavigator.ActionCommandPrefix + "h-right",
+                ],
+                nav.GetActionParameters(catalog));
+        }
+
+        [Fact]
+        public void HandleCommand_ManageAndRefresh_RequestExpectedSideEffectsWithoutLayoutChange()
         {
             var catalog = MagnetTestFactory.CreateDualAxisCatalog();
             var nav = new MagnetFolderNavigator();
 
-            var effect = nav.HandleCommand(MagnetFolderNavigator.ActionRefresh, catalog);
+            var manageEffect = nav.HandleCommand(MagnetFolderNavigator.ActionManage, catalog);
+            Assert.False(manageEffect.LayoutChanged);
+            Assert.True(manageEffect.ShouldOpenManager);
+            Assert.False(manageEffect.ShouldReload);
 
-            Assert.False(effect.LayoutChanged);
-            Assert.True(effect.ShouldReload);
-            Assert.Null(effect.CommandIdToExecute);
+            var refreshEffect = nav.HandleCommand(MagnetFolderNavigator.ActionRefresh, catalog);
+            Assert.False(refreshEffect.LayoutChanged);
+            Assert.True(refreshEffect.ShouldReload);
+            Assert.False(refreshEffect.ShouldOpenManager);
+            Assert.Null(refreshEffect.CommandIdToExecute);
         }
 
         [Fact]
@@ -142,18 +208,18 @@ namespace MagnetPlugin.Tests.Actions
             var nav = new MagnetFolderNavigator();
 
             nav.HandleCommand(MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisHorizontal, dualCatalog);
-            nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "Group 2", dualCatalog);
+            nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "g_h_2", dualCatalog);
 
-            // Reload keeps Horizontal Group 1 but removes Group 2 -> falls back to Horizontal axis page.
+            // Reload keeps Horizontal Group 1 (g_h_1) but removes g_h_2 -> falls back to Horizontal axis page.
             var singleGroupCatalog = MagnetTestFactory.CreateSingleCommandCatalog(
                 "h-left",
                 "Left",
-                Loupedeck.VirtualKeyCode.ArrowLeft,
-                Loupedeck.ModifierKey.Control);
+                VirtualKeyCode.ArrowLeft,
+                ModifierKey.Control);
 
             var axisActions = nav.GetActionParameters(singleGroupCatalog);
             Assert.Equal(MagnetAxis.Horizontal, nav.CurrentAxis);
-            Assert.Null(nav.CurrentGroupName);
+            Assert.Null(nav.CurrentGroupId);
             Assert.Equal(MagnetFolderNavigator.ActionTitlePrefix + MagnetConstants.AxisHorizontal, axisActions[1]);
 
             // Reload removes Horizontal entirely -> falls back to root.
@@ -170,7 +236,7 @@ namespace MagnetPlugin.Tests.Actions
             var nav = new MagnetFolderNavigator(clock, TimeSpan.FromSeconds(30));
 
             nav.HandleCommand(MagnetFolderNavigator.ActionAxisPrefix + MagnetConstants.AxisVertical, catalog);
-            nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "Group 1", catalog);
+            nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "g_v_1", catalog);
             Assert.False(nav.IsAtRoot);
 
             clock.Advance(TimeSpan.FromSeconds(31));
@@ -190,7 +256,7 @@ namespace MagnetPlugin.Tests.Actions
             Assert.Equal(FolderCommandEffect.None, nav.HandleCommand("unknown_action", catalog));
             Assert.Equal(FolderCommandEffect.None, nav.HandleCommand(MagnetFolderNavigator.ActionAxisPrefix, catalog));
             Assert.Equal(FolderCommandEffect.None, nav.HandleCommand(MagnetFolderNavigator.ActionAxisPrefix + "Diagonal", catalog));
-            Assert.Equal(FolderCommandEffect.None, nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "Group 1", catalog)); // No axis selected yet.
+            Assert.Equal(FolderCommandEffect.None, nav.HandleCommand(MagnetFolderNavigator.ActionGroupPrefix + "g_h_1", catalog)); // No axis selected yet.
             Assert.Equal(FolderCommandEffect.None, nav.HandleCommand(MagnetFolderNavigator.ActionCommandPrefix, catalog));
             Assert.Equal(FolderCommandEffect.None, nav.HandleCommand(MagnetFolderNavigator.ActionUp, catalog));
         }
@@ -205,8 +271,8 @@ namespace MagnetPlugin.Tests.Actions
             Assert.False(MagnetFolderNavigator.TryParseAxisParameter("nav_axis_", out _));
             Assert.False(MagnetFolderNavigator.TryParseAxisParameter("nav_axis_Unknown", out _));
 
-            Assert.True(MagnetFolderNavigator.TryParseGroupParameter("nav_group_Group 1", out var group));
-            Assert.Equal("Group 1", group);
+            Assert.True(MagnetFolderNavigator.TryParseGroupParameter("nav_group_g_h_1", out var group));
+            Assert.Equal("g_h_1", group);
             Assert.False(MagnetFolderNavigator.TryParseGroupParameter("nav_group_", out _));
 
             Assert.True(MagnetFolderNavigator.TryParseTitleParameter("nav_title_Horizontal", out var title));

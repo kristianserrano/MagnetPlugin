@@ -8,9 +8,9 @@ namespace Loupedeck.MagnetPlugin.Actions.Commands
     using Loupedeck.MagnetPlugin.Services;
 
     /// <summary>
-    /// Dynamically registers one individual command action parameter per enabled Magnet shortcut,
-    /// grouped symmetrically in Options+ by axis and divider section (<c>Horizontal###Group 1</c>,
-    /// <c>Vertical###Group 1</c>, …) without producing empty groups.
+    /// Dynamically registers one individual command action parameter per visible Magnet shortcut,
+    /// grouped in Options+ by axis and user-managed group (<c>Horizontal###Halves</c>, …) or bare
+    /// axis (<c>Horizontal</c> / <c>Vertical</c>) for ungrouped shortcuts.
     /// </summary>
     public class MagnetShortcutCommand : PluginDynamicCommand
     {

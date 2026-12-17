@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 JSCPD="npx -y jscpd@5.4.3"
-JSCPD_ARGS=(src --format csharp --ignore "**/bin/**,**/obj/**,src/package/**"
+JSCPD_ARGS=(src --format "csharp,javascript,css" --ignore "**/bin/**,**/obj/**,src/package/**"
   --similarity=0.8 --no-colors --baseline .jscpd-baseline.json)
 
 step() { printf '\n== %s\n' "$1"; }

@@ -12,13 +12,13 @@ name: Magnet
 displayName: Magnet
 
 # Short description of the plugin.
-description: Dynamically reads Magnet window tiling shortcuts on macOS and exposes them as actions and a categorized dynamic folder.
+description: Dynamically reads Magnet window tiling shortcuts on macOS and exposes them as actions and a dynamic folder with a web-based Group Manager.
 
 # Name of the plugin library file.
 pluginFileName: MagnetPlugin.dll
 
 # Plugin version.
-version: 0.1.0
+version: 0.2.0
 
 # Author of the plugin.
 author: Kristian Serrano

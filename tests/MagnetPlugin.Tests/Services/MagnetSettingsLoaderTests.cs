@@ -46,7 +46,7 @@ namespace MagnetPlugin.Tests.Services
             var result = loader.Load();
 
             Assert.False(result.Success);
-            Assert.Null(result.Catalog);
+            Assert.Null(result.RawCatalog);
             Assert.Contains("Verify Magnet is installed", result.ErrorMessage);
         }
 
@@ -60,9 +60,9 @@ namespace MagnetPlugin.Tests.Services
             var result = loader.Load();
 
             Assert.True(result.Success, result.ErrorMessage);
-            Assert.NotNull(result.Catalog);
-            Assert.Single(result.Catalog!.Commands);
-            Assert.Equal("Left", result.Catalog.Commands[0].DisplayName);
+            Assert.NotNull(result.RawCatalog);
+            Assert.Single(result.RawCatalog!.Commands);
+            Assert.Equal("Left", result.RawCatalog.Commands[0].DisplayName);
         }
 
         [Fact]
@@ -75,7 +75,7 @@ namespace MagnetPlugin.Tests.Services
             var result = loader.Load();
 
             Assert.False(result.Success);
-            Assert.Null(result.Catalog);
+            Assert.Null(result.RawCatalog);
             Assert.False(String.IsNullOrWhiteSpace(result.ErrorMessage));
         }
 
@@ -90,7 +90,7 @@ namespace MagnetPlugin.Tests.Services
             var result = loader.Load(cts.Token);
 
             Assert.False(result.Success);
-            Assert.Null(result.Catalog);
+            Assert.Null(result.RawCatalog);
             Assert.Contains("cancelled", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
         }
 
@@ -123,8 +123,8 @@ namespace MagnetPlugin.Tests.Services
 
             Assert.True(result.Success, result.ErrorMessage);
             Assert.Equal(plistPath, result.SourceDescription);
-            Assert.Single(result.Catalog!.Commands);
-            Assert.Equal("Left", result.Catalog.Commands[0].DisplayName);
+            Assert.Single(result.RawCatalog!.Commands);
+            Assert.Equal("Left", result.RawCatalog.Commands[0].DisplayName);
         }
 
         [Fact]
@@ -156,7 +156,7 @@ namespace MagnetPlugin.Tests.Services
 
             Assert.True(result.Success, result.ErrorMessage);
             Assert.Equal(resourcesDir, result.SourceDescription);
-            Assert.Single(result.Catalog!.Commands);
+            Assert.Single(result.RawCatalog!.Commands);
         }
 
         [Fact]
@@ -176,7 +176,7 @@ namespace MagnetPlugin.Tests.Services
             var result = loader.Load();
 
             Assert.False(result.Success);
-            Assert.Null(result.Catalog);
+            Assert.Null(result.RawCatalog);
             Assert.Equal(plistPath, result.SourceDescription);
         }
 

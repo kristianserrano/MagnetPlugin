@@ -10,9 +10,9 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
     using Loupedeck.MagnetPlugin.Services;
 
     /// <summary>
-    /// Dynamic folder exposing Magnet's active axes (Horizontal / Vertical) on the root page,
-    /// non-empty divider-separated numbered groups (Group 1, Group 2, …) inside each axis with
-    /// plain text labels, and each group's commands with procedural layout icons.
+    /// Dynamic folder exposing Magnet's active axes (Horizontal / Vertical) and Group Manager launcher
+    /// on the root page, user-managed custom groups plus ungrouped sibling shortcuts inside each axis,
+    /// and each group's ordered commands with procedural layout icons.
     /// </summary>
     public class MagnetFolder : PluginDynamicFolder
     {
@@ -128,6 +128,11 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
             }
 
             // Execute side effects outside the navigation lock so host callbacks and reloads cannot block or deadlock.
+            if (effect.ShouldOpenManager)
+            {
+                GroupManagerLauncher.Open(this.Plugin);
+            }
+
             if (effect.ShouldReload)
             {
                 service.ReloadAsync();
@@ -153,6 +158,11 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
                 return MagnetIconRenderer.RenderUpIcon(imageSize, MagnetIconSurface.FolderBlue);
             }
 
+            if (String.Equals(actionParameter, MagnetFolderNavigator.ActionManage, StringComparison.Ordinal))
+            {
+                return MagnetIconRenderer.RenderManageGroupsIcon(imageSize, MagnetIconSurface.FolderBlue);
+            }
+
             if (String.Equals(actionParameter, MagnetFolderNavigator.ActionRefresh, StringComparison.Ordinal))
             {
                 return MagnetIconRenderer.RenderRefreshIcon(imageSize, MagnetIconSurface.FolderBlue);
@@ -168,9 +178,11 @@ namespace Loupedeck.MagnetPlugin.Actions.Folders
                 return MagnetIconRenderer.RenderTextIcon(MagnetConstants.GetAxisName(axis), imageSize, MagnetIconSurface.FolderBlue);
             }
 
-            if (MagnetFolderNavigator.TryParseGroupParameter(actionParameter, out var groupName))
+            if (MagnetFolderNavigator.TryParseGroupParameter(actionParameter, out var groupId))
             {
-                return MagnetIconRenderer.RenderTextIcon(groupName, imageSize, MagnetIconSurface.FolderBlue);
+                return this.GetCurrentCatalog().ByGroupId.TryGetValue(groupId, out var group)
+                    ? MagnetIconRenderer.RenderTextIcon(group.Name, imageSize, MagnetIconSurface.FolderBlue)
+                    : MagnetIconRenderer.RenderMissingIcon(imageSize, MagnetIconSurface.FolderBlue);
             }
 
             if (MagnetFolderNavigator.TryParseCommandParameter(actionParameter, out var commandId)

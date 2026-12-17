@@ -9,8 +9,8 @@ namespace Loupedeck.MagnetPlugin.Services
     using Loupedeck.MagnetPlugin.Models;
 
     /// <summary>
-    /// Owns the live <see cref="MagnetCatalog"/>, watches Magnet's preferences for changes,
-    /// and dispatches keyboard shortcuts when commands run.
+    /// Owns the live <see cref="MagnetCatalog"/> and <see cref="MagnetLayout"/>, watches Magnet's
+    /// preferences for changes, and dispatches keyboard shortcuts when commands run.
     /// </summary>
     internal sealed class MagnetService : IMagnetService
     {
@@ -18,12 +18,17 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private readonly IMagnetSettingsLoader _loader;
         private readonly IShortcutDispatcher _dispatcher;
+        private readonly IMagnetLayoutStore _layoutStore;
         private readonly Lock _syncRoot = new();
         private readonly Lock _reloadLock = new();
         private readonly CancellationTokenSource _disposeCts = new();
         private readonly Boolean _watchSettings;
 
+        private volatile MagnetRawCatalog _rawCatalog = MagnetRawCatalog.Empty;
         private volatile MagnetCatalog _currentCatalog = MagnetCatalog.Empty;
+        private volatile MagnetLayout _currentLayout = MagnetLayout.Empty;
+        private MagnetLayout? _persistedLayout;
+        private Boolean _layoutUnreadableOnDisk;
         private volatile Boolean _disposed;
         private FileSystemWatcher? _watcher;
         private Timer? _debounceTimer;
@@ -31,7 +36,8 @@ namespace Loupedeck.MagnetPlugin.Services
         public MagnetService(
             IMagnetSettingsLoader loader,
             IShortcutDispatcher dispatcher,
-            Boolean watchSettings = true)
+            Boolean watchSettings = true,
+            IMagnetLayoutStore? layoutStore = null)
         {
             ArgumentNullException.ThrowIfNull(loader);
             ArgumentNullException.ThrowIfNull(dispatcher);
@@ -39,9 +45,14 @@ namespace Loupedeck.MagnetPlugin.Services
             this._loader = loader;
             this._dispatcher = dispatcher;
             this._watchSettings = watchSettings;
+            this._layoutStore = layoutStore ?? new InMemoryMagnetLayoutStore();
         }
 
         public MagnetCatalog CurrentCatalog => this._currentCatalog;
+
+        public MagnetRawCatalog CurrentRawCatalog => this._rawCatalog;
+
+        public MagnetLayout CurrentLayout => this._currentLayout;
 
         public event EventHandler<MagnetCatalog>? CatalogChanged;
 
@@ -120,26 +131,35 @@ namespace Loupedeck.MagnetPlugin.Services
                     return false;
                 }
 
-                if (!result.Success || result.Catalog is null)
+                if (!result.Success || result.RawCatalog is null)
                 {
                     // Preserve the last known valid catalog rather than overwriting it with empty data.
                     PluginLog.Warning($"Failed to load Magnet shortcuts from '{result.SourceDescription}': {result.ErrorMessage}");
                     return false;
                 }
 
-                var catalog = result.Catalog;
-                this._currentCatalog = catalog;
-                MagnetIconRenderer.ClearGlyphCache();
+                var rawCatalog = result.RawCatalog;
 
-                PluginLog.Info(
-                    $"Loaded {catalog.Commands.Count} Magnet shortcut(s) across {catalog.Groups.Count} group(s) " +
-                    $"from '{catalog.SourceDescription}' " +
-                    $"(skipped {catalog.SkippedWithoutShortcutCount} without shortcut, {catalog.SkippedInvalidCount} invalid).");
+                if (this._persistedLayout is null)
+                {
+                    var layoutResult = this._layoutStore.Load();
+                    if (layoutResult.Status == MagnetLayoutLoadStatus.Loaded && layoutResult.Layout is not null)
+                    {
+                        this._persistedLayout = layoutResult.Layout;
+                        this._layoutUnreadableOnDisk = false;
+                    }
+                    else if (layoutResult.Status == MagnetLayoutLoadStatus.Unreadable)
+                    {
+                        this._layoutUnreadableOnDisk = true;
+                    }
+                    else
+                    {
+                        this._layoutUnreadableOnDisk = false;
+                    }
+                }
 
-                PluginLog.Debug(() =>
-                    $"Groups: {String.Join(", ", catalog.Groups.Select(g => $"{MagnetConstants.GetAxisName(g.Axis)}/{g.Name}({g.Commands.Count})"))}");
-
-                this.RaiseCatalogChanged(catalog);
+                var effectiveLayout = this._persistedLayout ?? MagnetLayoutResolver.CreateSeedLayout(rawCatalog);
+                this.PublishResolvedLocked(rawCatalog, effectiveLayout);
                 return true;
             }
         }
@@ -162,6 +182,48 @@ namespace Loupedeck.MagnetPlugin.Services
                     PluginLog.Error(ex, "Unexpected error during asynchronous Magnet shortcut reload.");
                 }
             });
+        }
+
+        public MagnetApplyLayoutResult ApplyLayout(MagnetLayout layout)
+        {
+            if (this._disposed)
+            {
+                return MagnetApplyLayoutResult.Fail("Magnet service is disposed.");
+            }
+
+            lock (this._reloadLock)
+            {
+                if (this._disposed)
+                {
+                    return MagnetApplyLayoutResult.Fail("Magnet service is disposed.");
+                }
+
+                if (this._layoutUnreadableOnDisk)
+                {
+                    return MagnetApplyLayoutResult.Fail(
+                        "Existing layout file could not be read or backed up; refusing to overwrite it.");
+                }
+
+                var rawCatalog = this._rawCatalog;
+                if (!MagnetLayoutResolver.TryValidateForCatalog(layout, rawCatalog, out var normalized, out var validationError)
+                    || normalized is null)
+                {
+                    return MagnetApplyLayoutResult.Fail(validationError ?? "Invalid layout.");
+                }
+
+                var toPersist = this._persistedLayout is null
+                    ? normalized
+                    : PreserveInactiveCommandPlacements(normalized, this._persistedLayout, rawCatalog);
+
+                if (!this._layoutStore.Save(toPersist, out var saveError))
+                {
+                    return MagnetApplyLayoutResult.Fail(saveError ?? "Failed to save layout.");
+                }
+
+                this._persistedLayout = toPersist;
+                var catalog = this.PublishResolvedLocked(rawCatalog, toPersist);
+                return MagnetApplyLayoutResult.Ok(catalog);
+            }
         }
 
         public Boolean TryGetCommand(String commandId, out MagnetCommand? command)
@@ -230,6 +292,78 @@ namespace Loupedeck.MagnetPlugin.Services
 
                 this._disposeCts.Dispose();
             }
+        }
+
+        private MagnetCatalog PublishResolvedLocked(MagnetRawCatalog rawCatalog, MagnetLayout layout)
+        {
+            var catalog = MagnetLayoutResolver.Resolve(rawCatalog, layout);
+            this._rawCatalog = rawCatalog;
+            this._currentLayout = layout;
+            this._currentCatalog = catalog;
+            MagnetIconRenderer.ClearGlyphCache();
+
+            PluginLog.Info(
+                $"Resolved {catalog.Commands.Count} Magnet shortcut(s) across {catalog.Groups.Count} group(s) " +
+                $"from '{catalog.SourceDescription}' " +
+                $"(skipped {catalog.SkippedWithoutShortcutCount} without shortcut, {catalog.SkippedInvalidCount} invalid).");
+
+            PluginLog.Debug(() =>
+                $"Groups: {String.Join(", ", catalog.Groups.Select(g => $"{MagnetConstants.GetAxisName(g.Axis)}/{g.Name}({g.Commands.Count})"))}");
+
+            this.RaiseCatalogChanged(catalog);
+            return catalog;
+        }
+
+        private static MagnetLayout PreserveInactiveCommandPlacements(
+            MagnetLayout updated,
+            MagnetLayout previous,
+            MagnetRawCatalog rawCatalog)
+        {
+            var claimed = new System.Collections.Generic.HashSet<String>(rawCatalog.ById.Keys, StringComparer.Ordinal);
+            return new MagnetLayout(
+                updated.Version,
+                MergeInactiveAxisPlacements(updated.Horizontal, previous.Horizontal, claimed),
+                MergeInactiveAxisPlacements(updated.Vertical, previous.Vertical, claimed));
+        }
+
+        private static MagnetAxisLayout MergeInactiveAxisPlacements(
+            MagnetAxisLayout updated,
+            MagnetAxisLayout previous,
+            System.Collections.Generic.HashSet<String> claimed)
+        {
+            var previousGroupsById = previous.Groups.ToDictionary(g => g.Id, StringComparer.Ordinal);
+            var mergedGroups = new System.Collections.Generic.List<MagnetGroupDefinition>(updated.Groups.Count);
+
+            foreach (var group in updated.Groups)
+            {
+                if (!previousGroupsById.TryGetValue(group.Id, out var prevGroup))
+                {
+                    mergedGroups.Add(group);
+                    continue;
+                }
+
+                var ids = new System.Collections.Generic.List<String>(group.CommandIds);
+                foreach (var oldId in prevGroup.CommandIds)
+                {
+                    if (claimed.Add(oldId))
+                    {
+                        ids.Add(oldId);
+                    }
+                }
+
+                mergedGroups.Add(group with { CommandIds = ids });
+            }
+
+            var mergedHidden = new System.Collections.Generic.List<String>(updated.Hidden);
+            foreach (var oldHidden in previous.Hidden)
+            {
+                if (claimed.Add(oldHidden))
+                {
+                    mergedHidden.Add(oldHidden);
+                }
+            }
+
+            return new MagnetAxisLayout(mergedGroups, updated.UngroupedOrder, mergedHidden);
         }
 
         private CancellationTokenSource? TryCreateLinkedReloadTokenSource(CancellationToken externalToken)

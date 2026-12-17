@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magnet — Group Manager</title>
+    <link rel="icon" type="image/png" href="/magnet-app-icon.png">
+    <link rel="stylesheet" href="/group-manager.css">
+</head>
+<body>
+    <div class="page-shell">
+        <header class="page-header">
+            <div class="brand-group">
+                <img class="brand-icon" src="/magnet-app-icon.png" alt="Magnet">
+                <div class="brand-titles">
+                    <h1 class="page-title">Magnet Group Manager</h1>
+                    <p class="page-subtitle">Organize shortcuts for the Logi Options+ Actions picker and dynamic folder. Changes apply live.</p>
+                </div>
+            </div>
+            <div class="header-controls">
+                <nav class="axis-jump-nav" aria-label="Display Orientation Sections">
+                    <a class="axis-jump-link" href="#section-horizontal">
+                        <span>Horizontal</span>
+                        <span id="nav-count-horizontal" class="pill-count">0</span>
+                    </a>
+                    <a class="axis-jump-link" href="#section-vertical">
+                        <span>Vertical</span>
+                        <span id="nav-count-vertical" class="pill-count">0</span>
+                    </a>
+                </nav>
+                <span id="sync-badge" class="sync-badge" role="status" aria-live="polite">Connecting…</span>
+                <button id="reset-defaults-btn" type="button" class="btn btn-secondary">Reset to Defaults</button>
+            </div>
+        </header>
+
+        <div id="error-banner" class="error-banner hidden" role="alert">
+            <span id="error-banner-text"></span>
+            <button id="error-banner-dismiss" type="button" class="btn btn-ghost">Dismiss</button>
+        </div>
+
+        <section id="session-expired" class="state-card hidden" aria-live="polite">
+            <h2 class="state-title">Session Ended</h2>
+            <p class="state-body">This Group Manager tab is no longer connected to an active session. Open Group Manager again from Logi Options+ or from the Magnet dynamic folder on your device.</p>
+        </section>
+
+        <main id="app-main" class="app-main hidden">
+            <section id="section-horizontal" class="axis-section" aria-labelledby="heading-horizontal">
+                <div class="axis-header">
+                    <div>
+                        <h2 id="heading-horizontal" class="axis-title">Horizontal</h2>
+                        <p class="axis-hint">Groups and shortcuts for landscape displays</p>
+                    </div>
+                    <button id="add-group-horizontal" type="button" class="btn btn-primary">+ New Group</button>
+                </div>
+                <div class="axis-body">
+                    <div id="groups-horizontal" class="groups-list"></div>
+                    <aside id="trays-horizontal" class="trays-sidebar" aria-label="Horizontal Ungrouped and Hidden shortcuts"></aside>
+                </div>
+            </section>
+
+            <section id="section-vertical" class="axis-section" aria-labelledby="heading-vertical">
+                <div class="axis-header">
+                    <div>
+                        <h2 id="heading-vertical" class="axis-title">Vertical</h2>
+                        <p class="axis-hint">Groups and shortcuts for portrait displays</p>
+                    </div>
+                    <button id="add-group-vertical" type="button" class="btn btn-primary">+ New Group</button>
+                </div>
+                <div class="axis-body">
+                    <div id="groups-vertical" class="groups-list"></div>
+                    <aside id="trays-vertical" class="trays-sidebar" aria-label="Vertical Ungrouped and Hidden shortcuts"></aside>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="presentation">
+        <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+            <h2 id="modal-title" class="modal-title"></h2>
+            <p id="modal-description" class="modal-description hidden"></p>
+            <form id="modal-form" class="modal-form">
+                <div id="modal-input-group" class="form-field">
+                    <label for="modal-name-input" class="form-label">Group name</label>
+                    <input id="modal-name-input" type="text" class="form-input" autocomplete="off">
+                    <p id="modal-error" class="form-error hidden" role="alert"></p>
+                </div>
+                <div class="modal-actions">
+                    <button id="modal-cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+                    <button id="modal-submit-btn" type="submit" class="btn btn-primary">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="/group-manager.js"></script>
+</body>
+</html>

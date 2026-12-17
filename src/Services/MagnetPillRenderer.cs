@@ -38,6 +38,26 @@ namespace Loupedeck.MagnetPlugin.Services
         private const Double FlushEdgeEpsilon = 0.01;
         private const Double MaxCornerRadiusFraction = 0.45;
 
+        // Proportional layout coordinates for special-type Magnet glyphs.
+        private const Double ChevronRightTipRatio = 0.78;
+        private const Double ChevronLeftTipRatio = 0.22;
+        private const Double ChevronRightShoulderRatio = 0.46;
+        private const Double ChevronLeftShoulderRatio = 0.54;
+        private const Double CenterPadXRatio = 0.22;
+        private const Double CenterPadYRatio = 0.20;
+        private const Double RestorePadXRatio = 0.12;
+        private const Double RestorePadYRatio = 0.14;
+        private const Double RestoreRightRatio = 0.68;
+        private const Double RestoreTopRatio = 0.30;
+        private const Double StayOnTopBackLeftRatio = 0.10;
+        private const Double StayOnTopBackTopRatio = 0.14;
+        private const Double StayOnTopBackRightRatio = 0.66;
+        private const Double StayOnTopBackBottomRatio = 0.72;
+        private const Double StayOnTopFrontLeftRatio = 0.32;
+        private const Double StayOnTopFrontTopRatio = 0.28;
+        private const Double StayOnTopFrontRightRatio = 0.90;
+        private const Double StayOnTopFrontBottomRatio = 0.86;
+
         private const Byte PngBitDepth = 8;
         private const Byte PngColorTypeRgba = 6;
         private const Int32 PngIhdrLength = 13;
@@ -212,8 +232,8 @@ namespace Loupedeck.MagnetPlugin.Services
             Boolean pointRight)
         {
             var midY = height * 0.5;
-            var tipX = pointRight ? width * 0.78 : width * 0.22;
-            var shoulderX = pointRight ? width * 0.46 : width * 0.54;
+            var tipX = pointRight ? width * ChevronRightTipRatio : width * ChevronLeftTipRatio;
+            var shoulderX = pointRight ? width * ChevronRightShoulderRatio : width * ChevronLeftShoulderRatio;
             var slope = (tipX - shoulderX) / midY; // positive for right, negative for left
             var invLen = 1.0 / Math.Sqrt(1.0 + (slope * slope));
 
@@ -228,8 +248,8 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private static void RenderCenteredWindowPill(Byte[] pixels, Int32 width, Int32 height, Double outerRadius, PaletteColors colors)
         {
-            var padX = width * 0.22;
-            var padY = height * 0.20;
+            var padX = width * CenterPadXRatio;
+            var padY = height * CenterPadYRatio;
             var innerRadius = Math.Max(MinSpecialInnerRadius, Math.Min(width, height) * CenteredInnerRadiusRatio);
 
             RenderPillWithMask(pixels, width, height, outerRadius, colors, (px, py) =>
@@ -243,10 +263,10 @@ namespace Loupedeck.MagnetPlugin.Services
         {
             // Active inner window resting in lower-left over muted full-screen pill.
             var innerRadius = Math.Max(MinSpecialInnerRadius, Math.Min(width, height) * SpecialInnerRadiusRatio);
-            var padX = width * 0.12;
-            var padY = height * 0.14;
-            var right = width * 0.68;
-            var top = height * 0.30;
+            var padX = width * RestorePadXRatio;
+            var padY = height * RestorePadYRatio;
+            var right = width * RestoreRightRatio;
+            var top = height * RestoreTopRatio;
 
             RenderPillWithMask(pixels, width, height, outerRadius, colors, (px, py) =>
             {
@@ -260,8 +280,22 @@ namespace Loupedeck.MagnetPlugin.Services
             var innerRadius = Math.Max(MinSpecialInnerRadius, Math.Min(width, height) * SpecialInnerRadiusRatio);
             ForEachPillPixel(width, height, outerRadius, (x, y, px, py, outerAlpha) =>
             {
-                var backCov = CoverageFromSdf(RoundedRectSdf(px, py, width * 0.10, height * 0.14, width * 0.66, height * 0.72, innerRadius));
-                var frontCov = CoverageFromSdf(RoundedRectSdf(px, py, width * 0.32, height * 0.28, width * 0.90, height * 0.86, innerRadius));
+                var backCov = CoverageFromSdf(RoundedRectSdf(
+                    px,
+                    py,
+                    width * StayOnTopBackLeftRatio,
+                    height * StayOnTopBackTopRatio,
+                    width * StayOnTopBackRightRatio,
+                    height * StayOnTopBackBottomRatio,
+                    innerRadius));
+                var frontCov = CoverageFromSdf(RoundedRectSdf(
+                    px,
+                    py,
+                    width * StayOnTopFrontLeftRatio,
+                    height * StayOnTopFrontTopRatio,
+                    width * StayOnTopFrontRightRatio,
+                    height * StayOnTopFrontBottomRatio,
+                    innerRadius));
 
                 var color = Lerp(colors.PillBase, colors.Secondary, backCov);
                 color = Lerp(color, colors.Active, frontCov);

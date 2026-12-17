@@ -15,37 +15,14 @@ namespace Loupedeck.MagnetPlugin.Services
     /// <summary>
     /// Parses Magnet 3.x preferences (XML plist containing base64 UTF-8 JSON under
     /// <c>horizontalCommands</c>/<c>verticalCommands</c>, or raw JSON command arrays)
-    /// into a <see cref="MagnetCatalog"/> grouped symmetrically by axis (Horizontal / Vertical)
-    /// and divider-separated numbered groups (<c>Group 1</c>, <c>Group 2</c>, …), omitting any empty groups or axes.
+    /// into a <see cref="MagnetRawCatalog"/> with divider-separated seed sections
+    /// (<c>Group 1</c>, <c>Group 2</c>, …) for <see cref="MagnetLayoutResolver"/>.
     /// </summary>
     internal static class MagnetSettingsParser
     {
         private const String DefaultNamePrefix = "command:default.name.";
         private const String DefaultNameRoot = "command:default.name";
-
-        private const String XmlDictElement = "dict";
-        private const String XmlKeyElement = "key";
-        private const String XmlDataElement = "data";
-        private const String XmlStringElement = "string";
-
-        private const String JsonPropId = "id";
-        private const String JsonPropName = "name";
-        private const String JsonPropCategory = "category";
-        private const String JsonPropSpecialType = "specialType";
-        private const String JsonPropAxis = "axis";
-        private const String JsonPropKeyboardShortcut = "keyboardShortcut";
-        private const String JsonPropEnabled = "enabled";
-        private const String JsonPropShortcut = "shortcut";
-        private const String JsonPropCarbonKeyCode = "carbonKeyCode";
-        private const String JsonPropCarbonModifiers = "carbonModifiers";
-        private const String JsonPropTargetArea = "targetArea";
-        private const String JsonPropArea = "area";
-        private const String JsonPropSegments = "segments";
-        private const String JsonPropFrame = "frame";
-
-        private const String JsonCategoryDivider = "divider";
-        private const String JsonCategoryCustom = "custom";
-        private const String JsonAxisVertical = "vertical";
+        private const String DividerCategory = "divider";
 
         // Display-name fallback for Magnet's internal localization keys (e.g., "command:default.name.left").
         // Grouping never inspects names or translations; only command labels use this lookup.
@@ -94,10 +71,10 @@ namespace Loupedeck.MagnetPlugin.Services
         public static MagnetParseStatus ParseXmlPlist(
             String xmlContent,
             String sourceDescription,
-            out MagnetCatalog? catalog,
+            out MagnetRawCatalog? rawCatalog,
             out String? errorMessage)
         {
-            catalog = null;
+            rawCatalog = null;
             errorMessage = null;
 
             if (String.IsNullOrWhiteSpace(xmlContent))
@@ -119,7 +96,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 return MagnetParseStatus.InvalidFormat;
             }
 
-            var rootDict = doc.Root?.Element(XmlDictElement);
+            var rootDict = doc.Root?.Element("dict");
             if (rootDict is null)
             {
                 errorMessage = "Magnet XML plist does not contain a root <dict> element.";
@@ -144,7 +121,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 return MagnetParseStatus.MissingCommandKeys;
             }
 
-            return TryParseCommandJson(horizontalJson, verticalJson, sourceDescription, out catalog, out errorMessage)
+            return TryParseCommandJson(horizontalJson, verticalJson, sourceDescription, out rawCatalog, out errorMessage)
                 ? MagnetParseStatus.Success
                 : MagnetParseStatus.InvalidFormat;
         }
@@ -155,22 +132,22 @@ namespace Loupedeck.MagnetPlugin.Services
         public static Boolean TryParseXmlPlist(
             String xmlContent,
             String sourceDescription,
-            out MagnetCatalog? catalog,
+            out MagnetRawCatalog? rawCatalog,
             out String? errorMessage) =>
-            ParseXmlPlist(xmlContent, sourceDescription, out catalog, out errorMessage) == MagnetParseStatus.Success;
+            ParseXmlPlist(xmlContent, sourceDescription, out rawCatalog, out errorMessage) == MagnetParseStatus.Success;
 
         /// <summary>
         /// Parses raw Magnet command JSON arrays symmetrically for Horizontal and Vertical axes,
-        /// grouping each axis by its dividers into non-empty <c>Group 1</c>, <c>Group 2</c>, … sections.
+        /// preserving divider-separated <c>Group 1</c>, <c>Group 2</c>, … seed sections.
         /// </summary>
         public static Boolean TryParseCommandJson(
             String? horizontalJson,
             String? verticalJson,
             String sourceDescription,
-            out MagnetCatalog? catalog,
+            out MagnetRawCatalog? rawCatalog,
             out String? errorMessage)
         {
-            catalog = null;
+            rawCatalog = null;
             errorMessage = null;
 
             var skippedWithoutShortcut = 0;
@@ -183,7 +160,7 @@ namespace Loupedeck.MagnetPlugin.Services
             }
 
             var allCommands = new List<MagnetCommand>();
-            var groups = new List<MagnetGroup>();
+            var seedGroups = new List<MagnetRawGroup>();
             var seenIds = new HashSet<String>(StringComparer.Ordinal);
 
             BuildAxisGroups(
@@ -191,7 +168,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 MagnetAxis.Horizontal,
                 seenIds,
                 allCommands,
-                groups,
+                seedGroups,
                 ref skippedWithoutShortcut,
                 ref skippedInvalid);
 
@@ -200,13 +177,13 @@ namespace Loupedeck.MagnetPlugin.Services
                 MagnetAxis.Vertical,
                 seenIds,
                 allCommands,
-                groups,
+                seedGroups,
                 ref skippedWithoutShortcut,
                 ref skippedInvalid);
 
-            catalog = new MagnetCatalog(
+            rawCatalog = new MagnetRawCatalog(
                 allCommands,
-                groups,
+                seedGroups,
                 sourceDescription,
                 skippedWithoutShortcut,
                 skippedInvalid);
@@ -240,7 +217,7 @@ namespace Loupedeck.MagnetPlugin.Services
             MagnetAxis axis,
             HashSet<String> seenIds,
             List<MagnetCommand> allCommands,
-            List<MagnetGroup> groups,
+            List<MagnetRawGroup> seedGroups,
             ref Int32 skippedWithoutShortcut,
             ref Int32 skippedInvalid)
         {
@@ -253,7 +230,6 @@ namespace Loupedeck.MagnetPlugin.Services
                 var sectionCommands = BuildSectionCommands(
                     section,
                     axis,
-                    nextGroupName,
                     seenIds,
                     ref skippedWithoutShortcut,
                     ref skippedInvalid);
@@ -265,7 +241,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 }
 
                 groupNumber++;
-                groups.Add(new MagnetGroup(axis, nextGroupName, sectionCommands));
+                seedGroups.Add(new MagnetRawGroup(axis, nextGroupName, sectionCommands));
                 allCommands.AddRange(sectionCommands);
             }
         }
@@ -283,7 +259,7 @@ namespace Loupedeck.MagnetPlugin.Services
             for (var i = 0; i < children.Count - 1; i++)
             {
                 var keyEl = children[i];
-                if (keyEl.Name != XmlKeyElement)
+                if (keyEl.Name != "key")
                 {
                     continue;
                 }
@@ -296,7 +272,7 @@ namespace Loupedeck.MagnetPlugin.Services
                     continue;
                 }
 
-                if (valueEl.Name == XmlDataElement)
+                if (valueEl.Name == "data")
                 {
                     try
                     {
@@ -311,7 +287,7 @@ namespace Loupedeck.MagnetPlugin.Services
                     }
                 }
 
-                if (valueEl.Name == XmlStringElement)
+                if (valueEl.Name == "string")
                 {
                     json = valueEl.Value;
                     return true;
@@ -379,12 +355,12 @@ namespace Loupedeck.MagnetPlugin.Services
 
         private static RawMagnetCommand ParseRawElement(JsonElement el, MagnetAxis defaultAxis)
         {
-            var id = GetStringProperty(el, JsonPropId) ?? String.Empty;
-            var name = GetStringProperty(el, JsonPropName);
-            var category = GetStringProperty(el, JsonPropCategory) ?? JsonCategoryCustom;
-            var specialType = GetStringProperty(el, JsonPropSpecialType);
-            var axisStr = GetStringProperty(el, JsonPropAxis);
-            var axis = String.Equals(axisStr, JsonAxisVertical, StringComparison.OrdinalIgnoreCase)
+            var id = GetStringProperty(el, "id") ?? String.Empty;
+            var name = GetStringProperty(el, "name");
+            var category = GetStringProperty(el, "category") ?? "custom";
+            var specialType = GetStringProperty(el, "specialType");
+            var axisStr = GetStringProperty(el, "axis");
+            var axis = String.Equals(axisStr, "vertical", StringComparison.OrdinalIgnoreCase)
                 ? MagnetAxis.Vertical
                 : defaultAxis;
 
@@ -392,22 +368,22 @@ namespace Loupedeck.MagnetPlugin.Services
             Int32? carbonKeyCode = null;
             Int32? carbonModifiers = null;
 
-            if (el.TryGetProperty(JsonPropKeyboardShortcut, out var ksEl) && ksEl.ValueKind == JsonValueKind.Object)
+            if (el.TryGetProperty("keyboardShortcut", out var ksEl) && ksEl.ValueKind == JsonValueKind.Object)
             {
-                shortcutEnabled = GetBoolProperty(ksEl, JsonPropEnabled);
-                if (ksEl.TryGetProperty(JsonPropShortcut, out var scEl) && scEl.ValueKind == JsonValueKind.Object)
+                shortcutEnabled = GetBoolProperty(ksEl, "enabled");
+                if (ksEl.TryGetProperty("shortcut", out var scEl) && scEl.ValueKind == JsonValueKind.Object)
                 {
-                    carbonKeyCode = GetIntProperty(scEl, JsonPropCarbonKeyCode);
-                    carbonModifiers = GetIntProperty(scEl, JsonPropCarbonModifiers);
+                    carbonKeyCode = GetIntProperty(scEl, "carbonKeyCode");
+                    carbonModifiers = GetIntProperty(scEl, "carbonModifiers");
                 }
             }
 
             var rects = new List<MagnetRect>();
-            if (el.TryGetProperty(JsonPropTargetArea, out var taEl)
+            if (el.TryGetProperty("targetArea", out var taEl)
                 && taEl.ValueKind == JsonValueKind.Object
-                && taEl.TryGetProperty(JsonPropArea, out var areaEl)
+                && taEl.TryGetProperty("area", out var areaEl)
                 && areaEl.ValueKind == JsonValueKind.Object
-                && areaEl.TryGetProperty(JsonPropSegments, out var segsEl)
+                && areaEl.TryGetProperty("segments", out var segsEl)
                 && segsEl.ValueKind == JsonValueKind.Array)
             {
                 foreach (var seg in segsEl.EnumerateArray())
@@ -434,7 +410,7 @@ namespace Loupedeck.MagnetPlugin.Services
         private static Boolean TryParseSegmentFrame(JsonElement segment, out MagnetRect rect)
         {
             rect = new MagnetRect(0, 0, 0, 0);
-            if (!segment.TryGetProperty(JsonPropFrame, out var frameEl)
+            if (!segment.TryGetProperty("frame", out var frameEl)
                 || frameEl.ValueKind != JsonValueKind.Array
                 || frameEl.GetArrayLength() != 2)
             {
@@ -473,7 +449,7 @@ namespace Loupedeck.MagnetPlugin.Services
 
             foreach (var item in items)
             {
-                if (String.Equals(item.Category, JsonCategoryDivider, StringComparison.OrdinalIgnoreCase))
+                if (String.Equals(item.Category, DividerCategory, StringComparison.OrdinalIgnoreCase))
                 {
                     if (current.Count > 0)
                     {
@@ -498,7 +474,6 @@ namespace Loupedeck.MagnetPlugin.Services
         private static List<MagnetCommand> BuildSectionCommands(
             List<RawMagnetCommand> rawCommands,
             MagnetAxis sectionAxis,
-            String groupName,
             HashSet<String> seenIds,
             ref Int32 skippedWithoutShortcut,
             ref Int32 skippedInvalid)
@@ -559,7 +534,7 @@ namespace Loupedeck.MagnetPlugin.Services
                 results.Add(new MagnetCommand(
                     Id: raw.Id,
                     DisplayName: ResolveDisplayName(raw.RawName),
-                    GroupName: groupName,
+                    GroupName: null,
                     Axis: sectionAxis,
                     SpecialType: raw.SpecialType,
                     Shortcut: shortcut,

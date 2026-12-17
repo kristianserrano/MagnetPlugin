@@ -160,32 +160,24 @@ namespace Loupedeck.MagnetPlugin.Services
             return true;
         }
 
+        private static readonly (Int32 CarbonFlag, ModifierKey SdkFlag, Char Glyph)[] ModifierSpecs =
+        [
+            (CarbonControlKey, ModifierKey.Control, ControlGlyph),
+            (CarbonOptionKey, ModifierKey.Option, OptionGlyph),
+            (CarbonShiftKey, ModifierKey.Shift, ShiftGlyph),
+            (CarbonCmdKey, ModifierKey.Command, CommandGlyph),
+            (CarbonAlphaLock, ModifierKey.CapsLock, CapsLockGlyph),
+        ];
+
         public static ModifierKey MapModifiers(Int32 carbonModifiers)
         {
             var result = ModifierKey.None;
-            if ((carbonModifiers & CarbonControlKey) != 0)
+            foreach (var (carbonFlag, sdkFlag, _) in ModifierSpecs)
             {
-                result |= ModifierKey.Control;
-            }
-
-            if ((carbonModifiers & CarbonOptionKey) != 0)
-            {
-                result |= ModifierKey.Option;
-            }
-
-            if ((carbonModifiers & CarbonShiftKey) != 0)
-            {
-                result |= ModifierKey.Shift;
-            }
-
-            if ((carbonModifiers & CarbonCmdKey) != 0)
-            {
-                result |= ModifierKey.Command;
-            }
-
-            if ((carbonModifiers & CarbonAlphaLock) != 0)
-            {
-                result |= ModifierKey.CapsLock;
+                if ((carbonModifiers & carbonFlag) != 0)
+                {
+                    result |= sdkFlag;
+                }
             }
 
             return result;
@@ -194,29 +186,12 @@ namespace Loupedeck.MagnetPlugin.Services
         private static String FormatShortcut(Int32 carbonModifiers, String keyLabel)
         {
             var sb = new StringBuilder(8);
-            if ((carbonModifiers & CarbonControlKey) != 0)
+            foreach (var (carbonFlag, _, glyph) in ModifierSpecs)
             {
-                sb.Append(ControlGlyph);
-            }
-
-            if ((carbonModifiers & CarbonOptionKey) != 0)
-            {
-                sb.Append(OptionGlyph);
-            }
-
-            if ((carbonModifiers & CarbonShiftKey) != 0)
-            {
-                sb.Append(ShiftGlyph);
-            }
-
-            if ((carbonModifiers & CarbonCmdKey) != 0)
-            {
-                sb.Append(CommandGlyph);
-            }
-
-            if ((carbonModifiers & CarbonAlphaLock) != 0)
-            {
-                sb.Append(CapsLockGlyph);
+                if ((carbonModifiers & carbonFlag) != 0)
+                {
+                    sb.Append(glyph);
+                }
             }
 
             sb.Append(keyLabel);

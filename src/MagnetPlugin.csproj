@@ -18,6 +18,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\*.png" />
+    <!-- Group Manager page files, served from embedded resources through an explicit allowlist. -->
+    <EmbeddedResource Include="Web\ui\*.html;Web\ui\*.css;Web\ui\*.js" />
   </ItemGroup>
 
   <Target Name="CopyPackage" AfterTargets="PostBuildEvent">

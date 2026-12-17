@@ -9,7 +9,7 @@ namespace Loupedeck.MagnetPlugin.Models
     internal static class MagnetConstants
     {
         public const String PluginDisplayName = "Magnet";
-        public const String PluginGroupName = "Magnet";
+        public const String PluginGroupName = "";
 
         public const String MagnetAppPath = "/Applications/Magnet.app";
         public const String AppResourcesRelativePath = "Contents/Resources";
@@ -24,6 +24,18 @@ namespace Loupedeck.MagnetPlugin.Models
         public const String AxisVertical = "Vertical";
         public const String GroupNamePrefix = "Group ";
         public const String PickerGroupSeparator = "###";
+
+        public const Int32 LayoutSchemaVersion = 1;
+        public const String LayoutFileName = "magnet-layout.json";
+        public const String PluginDataFolderName = "MagnetPlugin";
+        public const String GroupIdPrefix = "g_";
+        public const Int32 MaxGroupNameLength = 60;
+        public const String ReservedGroupNameHidden = "Hidden";
+        public const String ReservedGroupNameUngrouped = "Ungrouped";
+        public const String AppDataVendorFolderName = "Loupedeck";
+        public const String LabelManageGroups = "Manage Groups";
+        public const String OpenGroupManagerDisplayName = "Open Group Manager";
+        public const String ManageGroupsDescription = "Opens the Magnet Group Manager web interface.";
 
         public const String SpecialNextDisplay = "nextDisplay";
         public const String SpecialPreviousDisplay = "previousDisplay";
@@ -49,6 +61,12 @@ namespace Loupedeck.MagnetPlugin.Models
         public const String LabelCommand = "Command";
         public const String EmptySourceDescription = "none";
 
+        public static IReadOnlyList<MagnetAxis> AllAxes { get; } =
+        [
+            MagnetAxis.Horizontal,
+            MagnetAxis.Vertical,
+        ];
+
         public static String GetAxisName(MagnetAxis axis) =>
             axis == MagnetAxis.Vertical ? AxisVertical : AxisHorizontal;
 
@@ -72,7 +90,9 @@ namespace Loupedeck.MagnetPlugin.Models
 
         public static String FormatGroupName(Int32 oneBasedIndex) => $"{GroupNamePrefix}{oneBasedIndex}";
 
-        public static String FormatPickerGroupName(MagnetAxis axis, String groupName) =>
-            $"{GetAxisName(axis)}{PickerGroupSeparator}{groupName}";
+        public static String FormatPickerGroupName(MagnetAxis axis, String? groupName) =>
+            String.IsNullOrWhiteSpace(groupName)
+                ? GetAxisName(axis)
+                : $"{GetAxisName(axis)}{PickerGroupSeparator}{groupName}";
     }
 }

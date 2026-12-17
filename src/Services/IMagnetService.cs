@@ -8,11 +8,17 @@ namespace Loupedeck.MagnetPlugin.Services
     {
         MagnetCatalog CurrentCatalog { get; }
 
+        MagnetRawCatalog CurrentRawCatalog { get; }
+
+        MagnetLayout CurrentLayout { get; }
+
         event EventHandler<MagnetCatalog>? CatalogChanged;
 
         Boolean Reload(CancellationToken cancellationToken = default);
 
         void ReloadAsync();
+
+        MagnetApplyLayoutResult ApplyLayout(MagnetLayout layout);
 
         Boolean TryGetCommand(String commandId, out MagnetCommand? command);
 

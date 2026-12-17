@@ -38,6 +38,18 @@ namespace Loupedeck.MagnetPlugin.Helpers
             return assembly.ReadImage(PluginResources.FindFile(fileName));
         }
 
+        public static Byte[] ReadBinaryFile(String fileName)
+        {
+            var assembly = PluginResources._assembly
+                ?? throw new InvalidOperationException("PluginResources.Init must be called before loading resources.");
+
+            using var stream = assembly.GetManifestResourceStream(PluginResources.FindFile(fileName))
+                ?? throw new FileNotFoundException($"Embedded resource '{fileName}' could not be opened.", fileName);
+            using var buffer = new MemoryStream();
+            stream.CopyTo(buffer);
+            return buffer.ToArray();
+        }
+
         internal static String FindFileInNames(IEnumerable<String> resourceNames, String fileName)
         {
             ArgumentNullException.ThrowIfNull(resourceNames);

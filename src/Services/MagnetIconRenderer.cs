@@ -30,6 +30,24 @@ namespace Loupedeck.MagnetPlugin.Services
         private const Double RefreshIconSizeRatio = 0.44;
         private const Double RefreshIconTopRatio = 0.11;
         private const Int32 MinRefreshIconSize = 22;
+        private const Int32 MinFallbackArcRadius = 7;
+        private const Int32 FallbackArcRadiusDivisor = 6;
+        private const Int32 FallbackArcStartAngle = -45;
+        private const Int32 FallbackArcSweepAngle = 290;
+        private const Int32 MinFallbackArcStroke = 2;
+        private const Int32 FallbackArcStrokeDivisor = 28;
+
+        private const Int32 MinUpChevronArm = 8;
+        private const Int32 UpChevronArmDivisor = 6;
+        private const Int32 MinUpChevronStroke = 3;
+        private const Int32 UpChevronStrokeDivisor = 22;
+
+        private const Int32 MinManageGridSize = 16;
+        private const Double ManageGridSizeRatio = 0.34;
+        private const Int32 MinManageGridGap = 3;
+        private const Int32 ManageGridGapDivisor = 6;
+        private const Int32 MinManageGridCell = 6;
+        private const Double ManageGridTopRatio = 0.14;
 
         private const Double PortraitPillHeightRatio = 0.48;
         private const Double PortraitPillAspectRatio = 0.62;
@@ -60,6 +78,7 @@ namespace Loupedeck.MagnetPlugin.Services
         private const Int32 MinBottomLabelFontSize = 9;
         private const Int32 MaxBottomLabelFontSize = 26;
         private const Int32 MinBottomLabelHeight = 16;
+        private const Int32 MinBottomLabelPadX = 3;
         private const Int32 BottomLabelMargin = 2;
 
         private static readonly BitmapColor FolderBackgroundColor = new(
@@ -119,8 +138,8 @@ namespace Loupedeck.MagnetPlugin.Services
             {
                 var cx = w / 2;
                 var cy = (Int32)(h * GlyphCenterYRatio);
-                var arm = Math.Max(8, w / 6);
-                var stroke = Math.Max(3, w / 22);
+                var arm = Math.Max(MinUpChevronArm, w / UpChevronArmDivisor);
+                var stroke = Math.Max(MinUpChevronStroke, w / UpChevronStrokeDivisor);
 
                 builder.DrawLine(cx - arm, cy + (arm / 2), cx, cy - (arm / 2), BitmapColor.White, stroke);
                 builder.DrawLine(cx, cy - (arm / 2), cx + arm, cy + (arm / 2), BitmapColor.White, stroke);
@@ -246,11 +265,34 @@ namespace Loupedeck.MagnetPlugin.Services
                 {
                     var cx = w / 2;
                     var cy = (Int32)(h * GlyphCenterYRatio);
-                    var radius = Math.Max(7, Math.Min(w, h) / 6);
-                    builder.DrawArc(cx, cy, radius, -45, 290, BitmapColor.White, Math.Max(2, w / 28));
+                    var radius = Math.Max(MinFallbackArcRadius, Math.Min(w, h) / FallbackArcRadiusDivisor);
+                    builder.DrawArc(cx, cy, radius, FallbackArcStartAngle, FallbackArcSweepAngle, BitmapColor.White, Math.Max(MinFallbackArcStroke, w / FallbackArcStrokeDivisor));
                 }
 
                 DrawBottomLabel(builder, w, h, MagnetConstants.LabelRefresh, NavActionLabelTopRatio, RefreshLabelFontHeightRatio);
+            });
+        }
+
+        public static BitmapImage RenderManageGroupsIcon(
+            PluginImageSize imageSize,
+            MagnetIconSurface surface = MagnetIconSurface.Default)
+        {
+            return RenderCanvas(imageSize, surface, (builder, w, h) =>
+            {
+                // Draw a 2x2 tile grid glyph representing group organization above the label.
+                var gridSize = Math.Max(MinManageGridSize, (Int32)(Math.Min(w, h) * ManageGridSizeRatio));
+                var gap = Math.Max(MinManageGridGap, gridSize / ManageGridGapDivisor);
+                var cell = Math.Max(MinManageGridCell, (gridSize - gap) / 2);
+                var total = (cell * 2) + gap;
+                var startX = (w - total) / 2;
+                var startY = Math.Max(MinPadding, (Int32)(h * ManageGridTopRatio));
+
+                builder.FillRectangle(startX, startY, cell, cell, BitmapColor.White);
+                builder.FillRectangle(startX + cell + gap, startY, cell, cell, BitmapColor.White);
+                builder.FillRectangle(startX, startY + cell + gap, cell, cell, BitmapColor.White);
+                builder.DrawRectangle(startX + cell + gap, startY + cell + gap, cell, cell, BitmapColor.White);
+
+                DrawBottomLabel(builder, w, h, MagnetConstants.LabelManageGroups, NavActionLabelTopRatio, RefreshLabelFontHeightRatio);
             });
         }
 
@@ -339,7 +381,7 @@ namespace Loupedeck.MagnetPlugin.Services
             Double topRatio = BottomLabelTopRatio,
             Double fontHeightRatio = BottomLabelFontHeightRatio)
         {
-            var padX = Math.Max(3, canvasW / 20);
+            var padX = Math.Max(MinBottomLabelPadX, canvasW / TextPaddingDivisor);
             var usableW = Math.Max(1, canvasW - (padX * 2));
             var labelY = (Int32)(canvasH * topRatio);
             var labelH = Math.Max(MinBottomLabelHeight, canvasH - labelY - BottomLabelMargin);

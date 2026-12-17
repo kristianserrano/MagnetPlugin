@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- **Magnet Group Manager** localhost web UI for organizing Magnet shortcuts into custom groups under `Horizontal` and `Vertical`, reordering groups and shortcuts for the dynamic folder, and moving unused shortcuts into a pinned right-sidebar `Hidden` or `Ungrouped` tray, with every change applied live.
+- Three ways to open the Group Manager: the **Open Group Manager** button and status link on the Magnet plugin page in Logi Options+, the **Open Group Manager** command action in the Actions picker, and the **Manage Groups** action on the dynamic folder root page.
+- Persistent plugin-owned layout storage (`magnet-layout.json`) with atomic writes, `.bak` preservation for corrupt files, initial seeding from Magnet's divider sections, stable group IDs so renaming an open folder group keeps the device on that page, and **Ungrouped** sibling placement for unassigned or newly enabled Magnet shortcuts.
+
+### Changed
+
+- Placed the **Magnet** dynamic folder, **Open Group Manager**, and **Refresh Magnet Shortcuts** directly at the root of Magnet's section in the Actions picker instead of nesting them under a `Magnet` subgroup.
+- Expanded `./check.sh` duplicate-code detection (`jscpd`) to scan JavaScript and CSS alongside C#.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

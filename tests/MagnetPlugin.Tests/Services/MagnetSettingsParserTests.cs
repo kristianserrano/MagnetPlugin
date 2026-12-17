@@ -112,13 +112,15 @@ namespace MagnetPlugin.Tests.Services
                 </plist>
                 """;
 
-            var ok = MagnetSettingsParser.TryParseXmlPlist(xml, "test.plist", out var catalog, out var error);
+            var ok = MagnetSettingsParser.TryParseXmlPlist(xml, "test.plist", out var rawCatalog, out var error);
 
             Assert.True(ok, error);
-            Assert.NotNull(catalog);
+            Assert.NotNull(rawCatalog);
             Assert.Null(error);
-            Assert.Equal(1, catalog!.SkippedWithoutShortcutCount);
-            Assert.Equal(0, catalog.SkippedInvalidCount);
+            Assert.Equal(1, rawCatalog!.SkippedWithoutShortcutCount);
+            Assert.Equal(0, rawCatalog.SkippedInvalidCount);
+
+            var catalog = MagnetLayoutResolver.Resolve(rawCatalog, MagnetLayoutResolver.CreateSeedLayout(rawCatalog));
             Assert.Equal([MagnetAxis.Horizontal, MagnetAxis.Vertical], catalog.ActiveAxes);
 
             // Empty disabled section between div-1 and div-2 is omitted, so horizontal groups number 1..3 contiguously.
@@ -170,11 +172,12 @@ namespace MagnetPlugin.Tests.Services
                 SampleHorizontalJson,
                 verticalDisabledJson,
                 "test",
-                out var catalog,
+                out var rawCatalog,
                 out var error);
 
             Assert.True(ok, error);
-            Assert.Equal([MagnetAxis.Horizontal], catalog!.ActiveAxes);
+            var catalog = MagnetLayoutResolver.Resolve(rawCatalog!, MagnetLayoutResolver.CreateSeedLayout(rawCatalog!));
+            Assert.Equal([MagnetAxis.Horizontal], catalog.ActiveAxes);
             Assert.False(catalog.GroupsByAxis.ContainsKey(MagnetAxis.Vertical));
         }
 
@@ -196,11 +199,12 @@ namespace MagnetPlugin.Tests.Services
                 horizontalDisabledJson,
                 SampleVerticalJson,
                 "test",
-                out var catalog,
+                out var rawCatalog,
                 out var error);
 
             Assert.True(ok, error);
-            Assert.Equal([MagnetAxis.Vertical], catalog!.ActiveAxes);
+            var catalog = MagnetLayoutResolver.Resolve(rawCatalog!, MagnetLayoutResolver.CreateSeedLayout(rawCatalog!));
+            Assert.Equal([MagnetAxis.Vertical], catalog.ActiveAxes);
             Assert.False(catalog.GroupsByAxis.ContainsKey(MagnetAxis.Horizontal));
         }
 
@@ -272,11 +276,11 @@ namespace MagnetPlugin.Tests.Services
             ]
             """;
 
-            var ok = MagnetSettingsParser.TryParseCommandJson(json, null, "test", out var catalog, out var error);
+            var ok = MagnetSettingsParser.TryParseCommandJson(json, null, "test", out var rawCatalog, out var error);
 
             Assert.True(ok, error);
-            Assert.Equal(["Group 1", "Group 2"], catalog!.Groups.Select(g => g.Name).ToArray());
-            Assert.All(catalog.Groups, g => Assert.NotEmpty(g.Commands));
+            Assert.Equal(["Group 1", "Group 2"], rawCatalog!.SeedGroups.Select(g => g.SeedName).ToArray());
+            Assert.All(rawCatalog.SeedGroups, g => Assert.NotEmpty(g.Commands));
         }
 
         [Fact]

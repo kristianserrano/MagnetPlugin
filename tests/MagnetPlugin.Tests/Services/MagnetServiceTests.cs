@@ -8,6 +8,9 @@ namespace MagnetPlugin.Tests.Services
     using Loupedeck.MagnetPlugin.Services;
     using MagnetPlugin.Tests.TestSupport;
 
+using StubLoader = MagnetPlugin.Tests.TestSupport.StubMagnetSettingsLoader;
+    using RecordingDispatcher = MagnetPlugin.Tests.TestSupport.RecordingShortcutDispatcher;
+
     public sealed class MagnetServiceTests : IDisposable
     {
         public void Dispose() => ServiceLocator.Reset();
@@ -15,8 +18,8 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public void ReloadAndExecute_ValidCatalog_DispatchesMappedShortcutAndNotifiesSubscribers()
         {
-            var catalog = MagnetTestFactory.CreateSingleCommandCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control | ModifierKey.Option);
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(catalog, "stub"));
+            var raw = MagnetTestFactory.CreateSingleCommandRawCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control | ModifierKey.Option);
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
             var dispatcher = new RecordingDispatcher();
 
             using var service = new MagnetService(loader, dispatcher, watchSettings: false);
@@ -24,7 +27,9 @@ namespace MagnetPlugin.Tests.Services
             service.CatalogChanged += (_, c) => notified = c;
 
             Assert.True(service.Reload());
-            Assert.Same(catalog, notified);
+            Assert.NotNull(notified);
+            Assert.Same(notified, service.CurrentCatalog);
+            Assert.True(service.CurrentCatalog.ById.ContainsKey("cmd-left"));
             Assert.True(service.TryExecuteCommand("cmd-left"));
 
             Assert.Single(dispatcher.Sent);
@@ -34,7 +39,7 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public void Reload_FailedSubsequentRead_PreservesLastValidCatalog()
         {
-            var initial = MagnetTestFactory.CreateSingleCommandCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control | ModifierKey.Option);
+            var initial = MagnetTestFactory.CreateSingleCommandRawCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control | ModifierKey.Option);
             var callCount = 0;
             var loader = new StubLoader(_ =>
             {
@@ -47,10 +52,11 @@ namespace MagnetPlugin.Tests.Services
 
             using var service = new MagnetService(loader, dispatcher, watchSettings: false);
             Assert.True(service.Reload());
+            var previousCatalog = service.CurrentCatalog;
             Assert.False(service.Reload());
 
             // The previously valid catalog must remain intact so commands keep working.
-            Assert.Same(initial, service.CurrentCatalog);
+            Assert.Same(previousCatalog, service.CurrentCatalog);
             Assert.True(service.TryExecuteCommand("cmd-left"));
             Assert.Single(dispatcher.Sent);
         }
@@ -62,7 +68,7 @@ namespace MagnetPlugin.Tests.Services
             var loader = new StubLoader(_ =>
             {
                 loaderCalls++;
-                return MagnetLoadResult.Ok(MagnetCatalog.Empty, "stub");
+                return MagnetLoadResult.Ok(MagnetRawCatalog.Empty, "stub");
             });
 
             var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
@@ -79,8 +85,8 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public void Reload_SubscriberThrows_StillNotifiesRemainingSubscribers()
         {
-            var catalog = MagnetTestFactory.CreateSingleCommandCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(catalog, "stub"));
+            var raw = MagnetTestFactory.CreateSingleCommandRawCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
 
             using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
             MagnetCatalog? secondNotified = null;
@@ -88,14 +94,15 @@ namespace MagnetPlugin.Tests.Services
             service.CatalogChanged += (_, c) => secondNotified = c;
 
             Assert.True(service.Reload());
-            Assert.Same(catalog, secondNotified);
+            Assert.NotNull(secondNotified);
+            Assert.Same(secondNotified, service.CurrentCatalog);
         }
 
         [Fact]
         public void ReloadAsync_ValidCatalog_LoadsAndNotifiesInBackground()
         {
-            var catalog = MagnetTestFactory.CreateSingleCommandCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(catalog, "stub"));
+            var raw = MagnetTestFactory.CreateSingleCommandRawCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
             using var notifiedEvent = new ManualResetEventSlim(false);
 
             using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
@@ -104,13 +111,130 @@ namespace MagnetPlugin.Tests.Services
             service.ReloadAsync();
 
             Assert.True(notifiedEvent.Wait(TimeSpan.FromSeconds(5)));
-            Assert.Same(catalog, service.CurrentCatalog);
+            Assert.True(service.CurrentCatalog.ById.ContainsKey("cmd-left"));
+        }
+
+        [Fact]
+        public void ApplyLayout_ValidLayout_SavesResolvesAndRaisesCatalogChanged()
+        {
+            var raw = MagnetTestFactory.CreateDualAxisRawCatalog();
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
+            var store = new InMemoryMagnetLayoutStore();
+
+            using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false, layoutStore: store);
+            Assert.True(service.Reload());
+
+            MagnetCatalog? changed = null;
+            service.CatalogChanged += (_, c) => changed = c;
+
+            var customLayout = new MagnetLayout(
+                MagnetConstants.LayoutSchemaVersion,
+                new MagnetAxisLayout(
+                    [new MagnetGroupDefinition("g_halves", "Halves", ["h-right", "h-left"])],
+                    ["h-top-left"],
+                    []),
+                new MagnetAxisLayout([], [], ["v-top-third"]));
+
+            var result = service.ApplyLayout(customLayout);
+
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Same(result.Catalog, service.CurrentCatalog);
+            Assert.Same(result.Catalog, changed);
+
+            var halves = Assert.Single(result.Catalog!.Groups);
+            Assert.Equal("Halves", halves.Name);
+            Assert.Equal(["h-right", "h-left"], [halves.Commands[0].Id, halves.Commands[1].Id]);
+
+            var ungrouped = Assert.Single(result.Catalog.UngroupedByAxis[MagnetAxis.Horizontal]);
+            Assert.Equal("h-top-left", ungrouped.Id);
+            Assert.Equal("Horizontal", ungrouped.PickerGroupName);
+
+            // Hidden vertical command removes vertical axis and prevents execution.
+            Assert.False(result.Catalog.ById.ContainsKey("v-top-third"));
+            Assert.Equal([MagnetAxis.Horizontal], result.Catalog.ActiveAxes);
+            Assert.False(service.TryExecuteCommand("v-top-third"));
+        }
+
+        [Fact]
+        public void ApplyLayout_InvalidOrFailingSave_DoesNotOverwriteActiveCatalog()
+        {
+            var raw = MagnetTestFactory.CreateDualAxisRawCatalog();
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
+            var failingStore = new FailingSaveLayoutStore();
+
+            using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false, layoutStore: failingStore);
+            Assert.True(service.Reload());
+            var before = service.CurrentCatalog;
+
+            var badLayout = new MagnetLayout(
+                MagnetConstants.LayoutSchemaVersion,
+                new MagnetAxisLayout([new MagnetGroupDefinition("g1", "Hidden", ["h-left"])], [], []),
+                MagnetAxisLayout.Empty);
+
+            var invalidResult = service.ApplyLayout(badLayout);
+            Assert.False(invalidResult.Success);
+            Assert.Same(before, service.CurrentCatalog);
+
+            var validLayout = MagnetLayoutResolver.CreateSeedLayout(raw);
+            var saveFailResult = service.ApplyLayout(validLayout);
+            Assert.False(saveFailResult.Success);
+            Assert.Same(before, service.CurrentCatalog);
+        }
+
+        [Fact]
+        public void ApplyLayout_WhileShortcutDisabledInMagnet_PreservesPlacementWhenShortcutReEnabled()
+        {
+            var hLeft = MagnetTestFactory.CreateCommand("h-left", "Left", null, MagnetAxis.Horizontal);
+            var hRight = MagnetTestFactory.CreateCommand("h-right", "Right", null, MagnetAxis.Horizontal);
+            var bothRaw = new MagnetRawCatalog([hLeft, hRight], [new MagnetRawGroup(MagnetAxis.Horizontal, "Group 1", [hLeft, hRight])], "stub", 0, 0);
+            var onlyLeftRaw = new MagnetRawCatalog([hLeft], [new MagnetRawGroup(MagnetAxis.Horizontal, "Group 1", [hLeft])], "stub", 0, 0);
+
+            var activeRaw = bothRaw;
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(activeRaw, "stub"));
+            using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
+            Assert.True(service.Reload());
+
+            var initialLayout = new MagnetLayout(
+                MagnetConstants.LayoutSchemaVersion,
+                new MagnetAxisLayout([new MagnetGroupDefinition("g_halves", "Halves", ["h-left", "h-right"])], [], []),
+                MagnetAxisLayout.Empty);
+            Assert.True(service.ApplyLayout(initialLayout).Success);
+
+            // Disable h-right in Magnet, then rename "Halves" -> "Side Splits" in the UI (which only sends live IDs).
+            activeRaw = onlyLeftRaw;
+            Assert.True(service.Reload());
+
+            var uiRenameLayout = new MagnetLayout(
+                MagnetConstants.LayoutSchemaVersion,
+                new MagnetAxisLayout([new MagnetGroupDefinition("g_halves", "Side Splits", ["h-left"])], [], []),
+                MagnetAxisLayout.Empty);
+            Assert.True(service.ApplyLayout(uiRenameLayout).Success);
+
+            // Re-enable h-right in Magnet: it returns to "Side Splits" instead of falling out to Ungrouped.
+            activeRaw = bothRaw;
+            Assert.True(service.Reload());
+            Assert.Equal("Side Splits", service.CurrentCatalog.ById["h-right"].GroupName);
+        }
+
+        [Fact]
+        public void ApplyLayout_WhenExistingLayoutUnreadableOnDisk_RefusesToOverwrite()
+        {
+            var raw = MagnetTestFactory.CreateSingleCommandRawCatalog("h-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
+            var unreadableStore = new UnreadableLayoutStore();
+
+            using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false, layoutStore: unreadableStore);
+            Assert.True(service.Reload());
+
+            var result = service.ApplyLayout(MagnetLayoutResolver.CreateSeedLayout(raw));
+            Assert.False(result.Success);
+            Assert.False(unreadableStore.SaveAttempted);
         }
 
         [Fact]
         public void StartWatching_MissingDirectory_DoesNotThrow()
         {
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(MagnetCatalog.Empty, "stub"))
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(MagnetRawCatalog.Empty, "stub"))
             {
                 PreferencesDirectory = "/nonexistent-magnet-test-directory-" + Guid.NewGuid().ToString("N"),
                 PreferencesFileName = MagnetConstants.DefaultPlistFileName,
@@ -124,7 +248,7 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public void TryExecuteCommand_UnknownOrEmptyId_ReturnsFalseWithoutDispatching()
         {
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(MagnetCatalog.Empty, "stub"));
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(MagnetRawCatalog.Empty, "stub"));
             var dispatcher = new RecordingDispatcher();
 
             using var service = new MagnetService(loader, dispatcher, watchSettings: false);
@@ -138,8 +262,8 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public void TryExecuteCommand_DispatcherThrows_ReturnsFalseWithoutPropagating()
         {
-            var catalog = MagnetTestFactory.CreateSingleCommandCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(catalog, "stub"));
+            var raw = MagnetTestFactory.CreateSingleCommandRawCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(raw, "stub"));
             var dispatcher = new ThrowingDispatcher();
 
             using var service = new MagnetService(loader, dispatcher, watchSettings: false);
@@ -155,7 +279,7 @@ namespace MagnetPlugin.Tests.Services
             var loader = new StubLoader(_ =>
             {
                 loaderCalls++;
-                return MagnetLoadResult.Ok(MagnetCatalog.Empty, "stub");
+                return MagnetLoadResult.Ok(MagnetRawCatalog.Empty, "stub");
             });
 
             using var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
@@ -169,7 +293,7 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public async System.Threading.Tasks.Task Reload_DisposedWhileInFlight_CancelsLoaderAndDoesNotPublishCatalog()
         {
-            var catalog = MagnetTestFactory.CreateSingleCommandCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
+            var raw = MagnetTestFactory.CreateSingleCommandRawCatalog("cmd-left", "Left", VirtualKeyCode.ArrowLeft, ModifierKey.Control);
             using var enteredLoader = new ManualResetEventSlim(false);
             using var observedCancellation = new ManualResetEventSlim(false);
 
@@ -181,7 +305,7 @@ namespace MagnetPlugin.Tests.Services
                     observedCancellation.Set();
                 }
 
-                return MagnetLoadResult.Ok(catalog, "stub");
+                return MagnetLoadResult.Ok(raw, "stub");
             });
 
             var service = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
@@ -202,7 +326,7 @@ namespace MagnetPlugin.Tests.Services
         [Fact]
         public void ServiceLocator_RegisterReplaceUnregisterAndReset_TracksOwnershipCleanly()
         {
-            var loader = new StubLoader(_ => MagnetLoadResult.Ok(MagnetCatalog.Empty, "stub"));
+            var loader = new StubLoader(_ => MagnetLoadResult.Ok(MagnetRawCatalog.Empty, "stub"));
             using var first = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
             using var second = new MagnetService(loader, new RecordingDispatcher(), watchSettings: false);
 
@@ -226,25 +350,29 @@ namespace MagnetPlugin.Tests.Services
             Assert.Throws<InvalidOperationException>(() => ServiceLocator.GetMagnetService());
         }
 
-        private sealed class StubLoader : IMagnetSettingsLoader
+        private sealed class FailingSaveLayoutStore : IMagnetLayoutStore
         {
-            private readonly Func<CancellationToken, MagnetLoadResult> _load;
+            public MagnetLayoutLoadResult Load() => new(MagnetLayoutLoadStatus.Missing, null, null);
 
-            public StubLoader(Func<CancellationToken, MagnetLoadResult> load) => this._load = load;
-
-            public String PreferencesDirectory { get; init; } = String.Empty;
-
-            public String PreferencesFileName { get; init; } = String.Empty;
-
-            public MagnetLoadResult Load(CancellationToken cancellationToken = default) => this._load(cancellationToken);
+            public Boolean Save(MagnetLayout layout, out String? errorMessage)
+            {
+                errorMessage = "Disk full";
+                return false;
+            }
         }
 
-        private sealed class RecordingDispatcher : IShortcutDispatcher
+        private sealed class UnreadableLayoutStore : IMagnetLayoutStore
         {
-            public List<(VirtualKeyCode KeyCode, ModifierKey ModifierKey)> Sent { get; } = [];
+            public Boolean SaveAttempted { get; private set; }
 
-            public void SendKeyboardShortcut(VirtualKeyCode keyCode, ModifierKey modifierKey) =>
-                this.Sent.Add((keyCode, modifierKey));
+            public MagnetLayoutLoadResult Load() => new(MagnetLayoutLoadStatus.Unreadable, null, "Permission denied");
+
+            public Boolean Save(MagnetLayout layout, out String? errorMessage)
+            {
+                this.SaveAttempted = true;
+                errorMessage = null;
+                return true;
+            }
         }
 
         private sealed class ThrowingDispatcher : IShortcutDispatcher

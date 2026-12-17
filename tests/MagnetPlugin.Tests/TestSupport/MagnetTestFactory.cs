@@ -15,7 +15,7 @@ namespace MagnetPlugin.Tests.TestSupport
         public static MagnetCommand CreateCommand(
             String id,
             String name,
-            String groupName = "Group 1",
+            String? groupName = "Group 1",
             MagnetAxis axis = MagnetAxis.Horizontal,
             String? specialType = null,
             MagnetRect[]? targetRects = null,
@@ -50,8 +50,19 @@ namespace MagnetPlugin.Tests.TestSupport
             ModifierKey modifiers)
         {
             var cmd = CreateCommand(id, name, groupName: "Group 1", axis: MagnetAxis.Horizontal, virtualKeyCode: keyCode, modifierKey: modifiers);
-            var group = new MagnetGroup(MagnetAxis.Horizontal, "Group 1", [cmd]);
+            var group = new MagnetGroup("g_h_1", MagnetAxis.Horizontal, "Group 1", [cmd]);
             return new MagnetCatalog([cmd], [group], "test", 0, 0);
+        }
+
+        public static MagnetRawCatalog CreateSingleCommandRawCatalog(
+            String id,
+            String name,
+            VirtualKeyCode keyCode,
+            ModifierKey modifiers)
+        {
+            var cmd = CreateCommand(id, name, groupName: null, axis: MagnetAxis.Horizontal, virtualKeyCode: keyCode, modifierKey: modifiers);
+            var group = new MagnetRawGroup(MagnetAxis.Horizontal, "Group 1", [cmd]);
+            return new MagnetRawCatalog([cmd], [group], "test", 0, 0);
         }
 
         public static MagnetCatalog CreateDualAxisCatalog()
@@ -63,12 +74,29 @@ namespace MagnetPlugin.Tests.TestSupport
 
             MagnetGroup[] groups =
             [
-                new MagnetGroup(MagnetAxis.Horizontal, "Group 1", [hLeft, hRight]),
-                new MagnetGroup(MagnetAxis.Horizontal, "Group 2", [hTopLeft]),
-                new MagnetGroup(MagnetAxis.Vertical, "Group 1", [vTopThird]),
+                new MagnetGroup("g_h_1", MagnetAxis.Horizontal, "Group 1", [hLeft, hRight]),
+                new MagnetGroup("g_h_2", MagnetAxis.Horizontal, "Group 2", [hTopLeft]),
+                new MagnetGroup("g_v_1", MagnetAxis.Vertical, "Group 1", [vTopThird]),
             ];
 
             return new MagnetCatalog([hLeft, hRight, hTopLeft, vTopThird], groups, "test", 0, 0);
+        }
+
+        public static MagnetRawCatalog CreateDualAxisRawCatalog()
+        {
+            var hLeft = CreateCommand("h-left", "Left", null, MagnetAxis.Horizontal, targetRects: []);
+            var hRight = CreateCommand("h-right", "Right", null, MagnetAxis.Horizontal, targetRects: []);
+            var hTopLeft = CreateCommand("h-top-left", "Top Left", null, MagnetAxis.Horizontal, targetRects: []);
+            var vTopThird = CreateCommand("v-top-third", "Top Third", null, MagnetAxis.Vertical, targetRects: []);
+
+            MagnetRawGroup[] seedGroups =
+            [
+                new MagnetRawGroup(MagnetAxis.Horizontal, "Group 1", [hLeft, hRight]),
+                new MagnetRawGroup(MagnetAxis.Horizontal, "Group 2", [hTopLeft]),
+                new MagnetRawGroup(MagnetAxis.Vertical, "Group 1", [vTopThird]),
+            ];
+
+            return new MagnetRawCatalog([hLeft, hRight, hTopLeft, vTopThird], seedGroups, "test", 0, 0);
         }
     }
 
@@ -84,5 +112,33 @@ namespace MagnetPlugin.Tests.TestSupport
         public override DateTimeOffset GetUtcNow() => this._utcNow;
 
         public void Advance(TimeSpan delta) => this._utcNow = this._utcNow.Add(delta);
+    }
+
+    internal sealed class StubMagnetSettingsLoader : IMagnetSettingsLoader
+    {
+        private readonly Func<System.Threading.CancellationToken, MagnetLoadResult> _load;
+
+        public StubMagnetSettingsLoader(Func<System.Threading.CancellationToken, MagnetLoadResult> load) =>
+            this._load = load;
+
+        public StubMagnetSettingsLoader(MagnetRawCatalog rawCatalog, String source = "test")
+            : this(_ => MagnetLoadResult.Ok(rawCatalog, source))
+        {
+        }
+
+        public String PreferencesDirectory { get; init; } = String.Empty;
+
+        public String PreferencesFileName { get; init; } = String.Empty;
+
+        public MagnetLoadResult Load(System.Threading.CancellationToken cancellationToken = default) =>
+            this._load(cancellationToken);
+    }
+
+    internal sealed class RecordingShortcutDispatcher : IShortcutDispatcher
+    {
+        public System.Collections.Generic.List<(VirtualKeyCode KeyCode, ModifierKey ModifierKey)> Sent { get; } = [];
+
+        public void SendKeyboardShortcut(VirtualKeyCode keyCode, ModifierKey modifierKey) =>
+            this.Sent.Add((keyCode, modifierKey));
     }
 }
